@@ -1,0 +1,26 @@
+# Agent / tooling workspaces
+.opencode/
+.superpowers/
+
+# Temp
+tmp/
+*.tmp
+*.log
+
+# Build output
+/bin/
+/gyver
+*.test
+*.out
+
+# Local runtime data and secrets
+/data/
+.env
+
+# Large generated fixtures (regenerate with: go run ./cmd/genfixtures -large)
+testdata/fixtures/large*
+
+# Editors / OS
+.idea/
+.vscode/
+.DS_Store
