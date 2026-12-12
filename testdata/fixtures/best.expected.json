@@ -1,0 +1,215 @@
+{
+  "file": "best.xlsx",
+  "sheets": [
+    {
+      "name": "Closing Q1",
+      "role": "records",
+      "header_row": 1,
+      "columns": {
+        "%": "placement.fee_percentage",
+        "Account": "account_manager.name",
+        "Azienda": "client.name",
+        "Candidato": "candidate.full_name",
+        "Data fattura": "invoice.issued_at",
+        "Fatturato": "placement.fee_invoiced",
+        "Importo": "placement.fee_amount",
+        "Mese fine": "placement.end_date",
+        "Mese firma": "placement.signed_at",
+        "Mese inizio": "placement.start_date",
+        "N. fattura": "invoice.number",
+        "Note": "extra",
+        "RAL": "placement.ral",
+        "Ruolo": "candidate.role"
+      }
+    },
+    {
+      "name": "Placement Q2",
+      "role": "records",
+      "header_row": 1,
+      "columns": {
+        "Account manager": "account_manager.name",
+        "Cittadinanza": "candidate.nationality",
+        "Cliente": "client.name",
+        "Data fine": "placement.end_date",
+        "Data firma": "placement.signed_at",
+        "Data inizio": "placement.start_date",
+        "Fattura emessa": "placement.fee_invoiced",
+        "Fee": "placement.fee_amount",
+        "Nominativo": "candidate.full_name",
+        "PO": "extra",
+        "Percentuale": "placement.fee_percentage",
+        "Retribuzione annua lorda": "placement.ral",
+        "Telefono": "extra"
+      }
+    },
+    {
+      "name": "Contratti firmati",
+      "role": "records",
+      "header_row": 1,
+      "columns": {
+        "Commenti": "extra",
+        "Compenso": "placement.fee_amount",
+        "End": "placement.end_date",
+        "Fee %": "placement.fee_percentage",
+        "Firmato il": "placement.signed_at",
+        "Ingegnere": "candidate.full_name",
+        "Invoiced": "placement.fee_invoiced",
+        "Note": "extra",
+        "Referente": "account_manager.name",
+        "Role": "candidate.role",
+        "Sede": "extra",
+        "Società": "client.name",
+        "Start": "placement.start_date",
+        "Stipendio": "placement.ral"
+      }
+    },
+    {
+      "name": "CV chiusi",
+      "role": "records",
+      "header_row": 1,
+      "columns": {
+        "Ammontare": "placement.fee_amount",
+        "Commerciale": "account_manager.name",
+        "Data emissione": "invoice.issued_at",
+        "Email commerciale": "account_manager.email",
+        "Emessa": "placement.fee_invoiced",
+        "Fattura n.": "invoice.number",
+        "Fine contratto": "placement.end_date",
+        "Guadagno": "placement.ral",
+        "Inizio attività": "placement.start_date",
+        "Provvigione": "placement.fee_percentage",
+        "Ragione sociale": "client.name",
+        "Risorsa": "candidate.full_name",
+        "Sede": "extra",
+        "Signed": "placement.signed_at"
+      }
+    },
+    {
+      "name": "Ingegneri 2025",
+      "role": "records",
+      "header_row": 1,
+      "columns": {
+        "Amount": "placement.fee_amount",
+        "Commenti": "extra",
+        "Commissione %": "placement.fee_percentage",
+        "Company": "client.name",
+        "Consulente": "candidate.full_name",
+        "Data contratto": "placement.signed_at",
+        "Decorrenza": "placement.start_date",
+        "Fatt.": "placement.fee_invoiced",
+        "Gestore": "account_manager.name",
+        "Nazione": "candidate.nationality",
+        "PO": "extra",
+        "Profilo": "candidate.role",
+        "Salary": "placement.ral",
+        "Scadenza": "placement.end_date"
+      }
+    },
+    {
+      "name": "Archivio",
+      "role": "records",
+      "header_row": 1,
+      "columns": {
+        "AM": "account_manager.name",
+        "Billed": "placement.fee_invoiced",
+        "Client": "client.name",
+        "Compenso annuo": "placement.ral",
+        "Data nascita": "candidate.birth_date",
+        "Engineer": "candidate.full_name",
+        "Note": "extra",
+        "Perc.": "placement.fee_percentage",
+        "Primo giorno": "placement.start_date",
+        "Sede": "extra",
+        "Sottoscrizione": "placement.signed_at",
+        "Telefono": "extra",
+        "Totale fee": "placement.fee_amount",
+        "Ultimo giorno": "placement.end_date"
+      }
+    },
+    {
+      "name": "Placement 2024",
+      "role": "records",
+      "header_row": 1,
+      "columns": {
+        "Customer": "client.name",
+        "Ingresso": "placement.start_date",
+        "Invoice number": "invoice.number",
+        "Issued": "invoice.issued_at",
+        "Lordo annuo": "placement.ral",
+        "Mese chiusura": "placement.signed_at",
+        "Nome e cognome": "candidate.full_name",
+        "Qualifica": "candidate.role",
+        "Sales": "account_manager.name",
+        "Stato fattura": "placement.fee_invoiced",
+        "Success fee %": "placement.fee_percentage",
+        "Telefono": "extra",
+        "Uscita": "placement.end_date",
+        "Valore": "placement.fee_amount"
+      }
+    },
+    {
+      "name": "Abbonamenti",
+      "role": "records",
+      "header_row": 1,
+      "columns": {
+        "Attivo dal": "subscription.started_at",
+        "Cancellato il": "subscription.cancelled_at",
+        "Canone": "subscription.amount",
+        "Giorno rinnovo": "subscription.renewal_day",
+        "Impresa": "client.name",
+        "Note": "extra"
+      }
+    },
+    {
+      "name": "Anagrafica clienti",
+      "role": "records",
+      "header_row": 1,
+      "columns": {
+        "Con ordine": "client.requires_po",
+        "Ditta": "client.name",
+        "Mail contabilità": "client.courtesy_emails",
+        "Sede": "extra",
+        "Tasso base": "client.fee_percentage"
+      }
+    },
+    {
+      "name": "Placement 2023",
+      "role": "records",
+      "header_row": 1,
+      "columns": {
+        "Birthday": "candidate.birth_date",
+        "Closing": "placement.signed_at",
+        "Data ingresso": "placement.start_date",
+        "Data uscita": "placement.end_date",
+        "Fattura": "invoice.number",
+        "Fattura del": "invoice.issued_at",
+        "Imponibile": "placement.fee_amount",
+        "Invoice sent": "placement.fee_invoiced",
+        "Name": "candidate.first_name",
+        "Nome cliente": "client.name",
+        "PO": "extra",
+        "Quota %": "placement.fee_percentage",
+        "Retrib. lorda €": "placement.ral",
+        "Seguito da": "account_manager.name",
+        "Surname": "candidate.last_name"
+      }
+    }
+  ],
+  "entities": {
+    "clients": 40,
+    "candidates": 478,
+    "account_managers": 6,
+    "placements": 531,
+    "subscriptions": 40
+  },
+  "issues": {
+    "date_unparseable": 0,
+    "end_before_start": 0,
+    "fee_mismatch": 0,
+    "invoiced_amount_unknown": 0,
+    "name_ambiguous": 0,
+    "ral_missing": 0,
+    "renewal_day_out_of_range": 0,
+    "subscription_incomplete": 0
+  }
+}

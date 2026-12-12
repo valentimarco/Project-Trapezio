@@ -1,0 +1,76 @@
+x-app: &app
+  build: .
+  # One shared image: api and worker run the same build (worker can be scaled).
+  image: gyver:dev
+  env_file: .env
+  volumes:
+    - appdata:/data
+  # SIGTERM starts a 30s soft stop (plus a 35s StopAndCancel watchdog) in both
+  # services; 45s gives the stop flow room before Docker SIGKILLs.
+  stop_grace_period: 45s
+  depends_on:
+    migrate:
+      condition: service_completed_successfully
+  healthcheck:
+    test: ["CMD", "/gyver", "healthcheck"]
+    interval: 10s
+    timeout: 5s
+    retries: 5
+    start_period: 10s
+
+services:
+  postgres:
+    image: postgres:18
+    env_file: .env
+    ports:
+      # Published for `go test ./...`: dbtest runs against this instance
+      # (localhost:5432) instead of spinning its own containers.
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  migrate:
+    build: .
+    command: ["migrate"]
+    env_file: .env
+    environment:
+      # Migrations are copied to /migrations in the image; the ./migrations
+      # default only makes sense when running from the repo root.
+      MIGRATIONS_DIR: /migrations
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  api:
+    <<: *app
+    command: ["serve"]
+    ports:
+      - "8080:8080"
+
+  worker:
+    <<: *app
+    command: ["worker"]
+
+  frontend:
+    build: ./frontend
+    ports:
+      - "3000:3000"
+    environment:
+      API_URL: http://localhost:8080
+
+  ollama:
+    profiles: ["llm"]
+    image: ollama/ollama
+    volumes:
+      - ollama:/root/.ollama
+
+volumes:
+  pgdata:
+  appdata:
+  ollama:

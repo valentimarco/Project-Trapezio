@@ -1,0 +1,10 @@
+.git
+.opencode
+.superpowers
+.env
+data
+tmp
+bin
+frontend
+docs
+testdata/fixtures/large*
