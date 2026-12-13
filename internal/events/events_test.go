@@ -132,13 +132,75 @@ func TestProgress_NotStored(t *testing.T) {
 	}
 }
 
+// TestProgress_PayloadKeys pins the gyver_progress notify JSON: the SSE
+// contract is the outer {import_job_id, counters} shape and each phase's
+// counters keys, so a rename here breaks the client's progress bar silently.
+func TestProgress_PayloadKeys(t *testing.T) {
+	d := dbtest.New(t)
+	ch := startHub(t, d)
+	job := uuid.New()
+	if err := events.Progress(context.Background(), d, job, events.Counters{
+		ProcessedRows: 3, ValidRows: 2, NeedsReviewRows: 1, ErrorRows: 0,
+		DoneChunks: 1, TotalChunks: 4,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := events.Progress(context.Background(), d, job, events.CommitCounters{
+		CommittedRecords: 7, TotalRecords: 9,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var counters []map[string]any
+	for range 2 {
+		select {
+		case ev := <-ch:
+			var p struct {
+				ImportJobID string         `json:"import_job_id"`
+				Counters    map[string]any `json:"counters"`
+			}
+			if err := json.Unmarshal(ev.Data, &p); err != nil {
+				t.Fatalf("unmarshal %s: %v", ev.Data, err)
+			}
+			if p.ImportJobID != job.String() {
+				t.Fatalf("import_job_id = %s, want %s", p.ImportJobID, job)
+			}
+			counters = append(counters, p.Counters)
+		case <-time.After(2 * time.Second):
+			t.Fatal("no progress event")
+		}
+	}
+	want := []map[string]bool{
+		{"processed_rows": true, "valid_rows": true, "needs_review_rows": true,
+			"error_rows": true, "done_chunks": true, "total_chunks": true},
+		{"committed_records": true, "total_records": true},
+	}
+	if len(counters) != len(want) {
+		t.Fatalf("got %d events, want %d", len(counters), len(want))
+	}
+	for i, got := range counters {
+		if len(got) != len(want[i]) {
+			t.Fatalf("event %d counters keys %v, want %v", i, got, want[i])
+		}
+		for k := range want[i] {
+			if _, ok := got[k]; !ok {
+				t.Fatalf("event %d misses counter key %q (got %v)", i, k, got)
+			}
+		}
+	}
+	// error_rows is 0 and must be sent, not omitted.
+	if got := counters[0]["error_rows"]; got != float64(0) {
+		t.Fatalf("error_rows = %v, want 0", got)
+	}
+}
+
 // killHubConn terminates the hub's LISTEN backend, simulating a dropped
 // connection mid-run.
 func killHubConn(t *testing.T, d *db.DB) {
 	t.Helper()
 	var pid int32
 	err := d.SQL.QueryRow(`SELECT pid FROM pg_stat_activity
-		WHERE query LIKE 'LISTEN gyver%' AND pid <> pg_backend_pid() LIMIT 1`).Scan(&pid)
+		WHERE query LIKE 'LISTEN gyver%' AND pid <> pg_backend_pid()
+		  AND datname = current_database() LIMIT 1`).Scan(&pid)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -131,26 +131,6 @@ func TestIsFinalAttempt(t *testing.T) {
 	}
 }
 
-// River refuses an empty Workers bundle; the placeholder keeps the binary
-// startable until real job kinds exist.
-func TestStartWithNoopWorker(t *testing.T) {
-	d := dbtest.New(t)
-	ws := river.NewWorkers()
-	jobs.AddNoopWorker(ws)
-	c, err := jobs.New(d, jobs.Config{Workers: ws, Work: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := jobs.Start(context.Background(), c); err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	if err := jobs.Stop(ctx, c); err != nil {
-		t.Fatal(err)
-	}
-}
-
 // blockArgs drives a worker that parks until a channel is closed, so the test
 // controls when the job ends.
 type blockArgs struct{}

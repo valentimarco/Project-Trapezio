@@ -73,7 +73,9 @@ func (c *Client) distinctID(ctx context.Context) string {
 }
 
 // Capture enqueues a product event. Properties not on the allow-list are
-// dropped before sending. Errors are logged, never returned.
+// dropped before sending. Errors are logged, never returned. props is an
+// open map by design — each event carries its own properties — and is
+// request/job-scoped: it is copied into the PostHog message on this call.
 func (c *Client) Capture(ctx context.Context, event string, props map[string]any) {
 	p := posthog.NewProperties()
 	for k, v := range props {

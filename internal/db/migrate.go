@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"log/slog"
 	"os"
 
 	"github.com/pressly/goose/v3"
@@ -23,7 +24,10 @@ func Migrate(ctx context.Context, sqlDB *sql.DB, dir string) error {
 	} else if !st.IsDir() {
 		return fmt.Errorf("db: migrations dir %q: not a directory", dir)
 	}
-	provider, err := goose.NewProvider(goose.DialectPostgres, sqlDB, os.DirFS(dir))
+	provider, err := goose.NewProvider(goose.DialectPostgres, sqlDB, os.DirFS(dir),
+		// Our slog default, not goose's std-log fallback (whose output is
+		// double-formatted inside slog's text handler).
+		goose.WithSlog(slog.Default()))
 	if err != nil {
 		return fmt.Errorf("db: goose provider: %w", err)
 	}

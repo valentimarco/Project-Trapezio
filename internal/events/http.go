@@ -1,6 +1,8 @@
 package events
 
 import (
+	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -23,6 +25,7 @@ var afterSubscribeHook func()
 // Register mounts the event stream and notification routes.
 func Register(e *echo.Echo, h *Hub, d *db.DB) {
 	e.GET("/events", SSEHandler(h, d))
+	e.GET("/events/jobs/:id", JobSSEHandler(h, d))
 	e.GET("/notifications", listNotifications(d))
 	e.POST("/notifications/:id/read", markRead(d))
 }
@@ -185,4 +188,129 @@ func markRead(d *db.DB) echo.HandlerFunc {
 		}
 		return c.NoContent(http.StatusNoContent)
 	}
+}
+
+// JobSSEHandler streams ONE import's pipeline events (gyver_stage and
+// gyver_progress): replayed from the notifications store for that
+// import_job_id (progress is transient and not stored), then live from the
+// Hub filtered by payload import_job_id. Same Hub, no second publish path.
+func JobSSEHandler(h *Hub, d *db.DB) echo.HandlerFunc {
+	return func(c *echo.Context) error {
+		id, err := uuid.Parse(c.Param("id"))
+		if err != nil {
+			return apperr.NotFound("import not found")
+		}
+		ctx := c.Request().Context()
+
+		ch, unsub := h.Subscribe()
+		defer unsub()
+		if afterSubscribeHook != nil {
+			afterSubscribeHook()
+		}
+
+		var last *uuid.UUID
+		if v := c.Request().Header.Get("Last-Event-ID"); v != "" {
+			if lid, err := uuid.Parse(v); err == nil {
+				last = &lid
+			}
+		}
+		replay, err := SinceForJob(ctx, d, id, last)
+		if err != nil {
+			return err
+		}
+
+		hd := c.Response().Header()
+		hd.Set("Content-Type", "text/event-stream")
+		hd.Set("Cache-Control", "no-cache")
+		hd.Set("Connection", "keep-alive")
+		hd.Set("X-Accel-Buffering", "no")
+		c.Response().WriteHeader(http.StatusOK)
+		w := c.Response()
+		rc := http.NewResponseController(w)
+		if err := rc.Flush(); err != nil {
+			return nil
+		}
+
+		sent := make(map[string]struct{}, len(replay))
+		for _, ev := range replay {
+			sent[ev.ID] = struct{}{}
+			if err := writeEvent(w, rc, ev); err != nil {
+				return nil
+			}
+		}
+
+		ping := time.NewTicker(pingInterval)
+		defer ping.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return nil
+			case ev, ok := <-ch:
+				if !ok {
+					return nil
+				}
+				if ev.ID != "" {
+					if _, dup := sent[ev.ID]; dup {
+						delete(sent, ev.ID)
+						continue
+					}
+				}
+				if !eventForJob(ev, id) {
+					continue
+				}
+				if err := writeEvent(w, rc, ev); err != nil {
+					return nil
+				}
+			case <-ping.C:
+				if _, err := fmt.Fprint(w, ": ping\n\n"); err != nil {
+					return nil
+				}
+				if err := rc.Flush(); err != nil {
+					return nil
+				}
+			}
+		}
+	}
+}
+
+// eventForJob reports whether an SSE event's payload names this import.
+func eventForJob(ev Event, id uuid.UUID) bool {
+	var p struct {
+		ImportJobID uuid.UUID `json:"import_job_id"`
+	}
+	if err := json.Unmarshal(ev.Data, &p); err != nil {
+		return false
+	}
+	return p.ImportJobID == id
+}
+
+// SinceForJob replays the stored notifications of one import after lastID.
+func SinceForJob(ctx context.Context, d *db.DB, id uuid.UUID, lastID *uuid.UUID) ([]Event, error) {
+	var rows []notificationRow
+	q := `SELECT ` + notificationCols + ` FROM notifications WHERE import_job_id = {:job}::uuid`
+	params := dbx.Params{"job": id.String()}
+	if lastID != nil {
+		var n int
+		if err := d.X.NewQuery(`SELECT count(*) FROM notifications WHERE id = {:id}`).
+			Bind(dbx.Params{"id": lastID.String()}).WithContext(ctx).Row(&n); err != nil {
+			return nil, fmt.Errorf("events: check last id: %w", err)
+		}
+		if n > 0 {
+			q += ` AND id > {:id}`
+			params["id"] = lastID.String()
+		}
+	}
+	q += ` ORDER BY id`
+	if err := d.X.NewQuery(q).Bind(params).WithContext(ctx).All(&rows); err != nil {
+		return nil, fmt.Errorf("events: since for job: %w", err)
+	}
+	out := make([]Event, 0, len(rows))
+	for _, r := range rows {
+		ev, err := r.event()
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, ev)
+	}
+	return out, nil
 }

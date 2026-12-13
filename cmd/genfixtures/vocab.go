@@ -1,6 +1,6 @@
 package main
 
-import "gyver/internal/importer/plan"
+import "gyver/internal/pipeline/plan"
 
 // vocab holds 10 header variants per target, indexed by sheet number, so the
 // same field is named differently on every sheet of a workbook.

@@ -21,6 +21,9 @@ import (
 	"gyver/internal/events"
 	apphttp "gyver/internal/http"
 	"gyver/internal/jobs"
+	"gyver/internal/llm"
+	"gyver/internal/pipeline"
+	"gyver/internal/storage"
 	"gyver/internal/telemetry"
 )
 
@@ -92,7 +95,12 @@ func newTelemetry(cfg config.Config, service string) (*telemetry.Client, func(),
 	}
 	// Wrap a standalone handler: slog.Default().Handler() writes through the log
 	// package, which SetDefault redirects back into slog, deadlocking on log's mutex.
-	slog.SetDefault(slog.New(tel.SlogHandler(slog.NewTextHandler(os.Stderr, nil))))
+	level := slog.LevelInfo
+	if err := level.UnmarshalText([]byte(cfg.LogLevel)); err != nil {
+		return nil, nil, fmt.Errorf("telemetry: bad LOG_LEVEL %q: %w", cfg.LogLevel, err)
+	}
+	slog.SetDefault(slog.New(tel.SlogHandler(slog.NewTextHandler(os.Stderr,
+		&slog.HandlerOptions{Level: level}))))
 	return tel, func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
@@ -141,18 +149,34 @@ func healthcheck() error {
 	return nil
 }
 
-// newJobs builds the River client. No real job kinds exist yet; River refuses
-// an empty Workers bundle, so a placeholder is registered. Later tasks add
-// their workers here.
-func newJobs(cfg config.Config, d *db.DB, tel *telemetry.Client, work bool) (*river.Client[*sql.Tx], error) {
+// newJobs builds the River client: importer workers on the workers bundle,
+// periodic jobs from the importer package. Deps is shared by pointer so the
+// River client can be filled in after the client exists (periodic job
+// constructors need the workers bundle, which needs deps). Later tasks hand
+// the Deps to HTTP handlers and tus hooks as well.
+func newJobs(cfg config.Config, d *db.DB, tel *telemetry.Client, work bool) (*river.Client[*sql.Tx], *pipeline.Deps, error) {
 	ws := river.NewWorkers()
-	jobs.AddNoopWorker(ws)
-	return jobs.New(d, jobs.Config{
+	deps := &pipeline.Deps{
+		DB:          d,
+		Store:       storage.NewLocal(cfg.DataDir),
+		LLM:         llm.NewHTTP(cfg.LLMBaseURL, cfg.LLMAPIKey, cfg.LLMModel, cfg.LLMTemperature, cfg.LLMRequireParameters, tel),
+		Tel:         tel,
+		Cfg:         cfg,
+		CfgPipeline: pipeline.ConfigFrom(cfg),
+	}
+	periodic := pipeline.Register(ws, deps)
+	jc, err := jobs.New(d, jobs.Config{
 		Workers:      ws,
+		Periodic:     periodic,
 		ChunkWorkers: cfg.ChunkWorkers,
 		ErrorHandler: tel.RiverErrorHandler(),
 		Work:         work,
 	})
+	if err != nil {
+		return nil, nil, err
+	}
+	deps.River = jc
+	return jc, deps, nil
 }
 
 func worker() error {
@@ -172,7 +196,7 @@ func worker() error {
 		return err
 	}
 	defer d.Close()
-	jc, err := newJobs(cfg, d, tel, true)
+	jc, _, err := newJobs(cfg, d, tel, true) // deps.River is set; workers carry it
 	if err != nil {
 		return err
 	}
@@ -218,18 +242,19 @@ func serve(withWorkers bool) error {
 	}()
 	defer func() { cancelHub(); <-hubDone }()
 
+	jc, deps, err := newJobs(cfg, d, tel, withWorkers)
+	if err != nil {
+		return err
+	}
+
 	e := apphttp.NewServer(apphttp.Deps{
 		Config:    cfg,
 		Health:    d.Ping,
 		Telemetry: tel,
 		Hub:       hub,
 		DB:        d,
+		Importer:  deps, // mounts the tus handler (Store and River are set)
 	})
-	jc, err := newJobs(cfg, d, tel, withWorkers) // jc: used by HTTP handlers in later tasks
-	if err != nil {
-		return err
-	}
-	_ = jc
 	if withWorkers {
 		if err := jobs.Start(ctx, jc); err != nil {
 			return err

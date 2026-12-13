@@ -44,6 +44,14 @@ func New(d *db.DB, c Config) (*river.Client[*sql.Tx], error) {
 		MaxAttempts:     DefaultMaxAttempts,
 		ErrorHandler:    c.ErrorHandler,
 		SoftStopTimeout: softStopTimeout,
+		// River's own default logger runs at Warn (job lifecycle like
+		// "Job errored; retrying" is Info) — route it through our default
+		// instead so LOG_LEVEL governs it.
+		Logger: slog.Default(),
+		// River's 1h default is below the profile stage's timeout for
+		// real-model runs; a longer rescuer threshold keeps the invariant
+		// "a job's Timeout kills it before the rescuer would re-run it".
+		RescueStuckJobsAfter: 2 * time.Hour,
 	}
 	if c.Work {
 		chunks := c.ChunkWorkers

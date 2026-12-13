@@ -2,6 +2,8 @@
 // LLM classifies spreadsheet columns onto, plus parsers and sheet roles.
 package plan
 
+import "gyver/internal/pipeline/parse"
+
 // Target is one entry of the field catalog.
 type Target string
 
@@ -49,17 +51,19 @@ func AllTargets() []Target {
 }
 
 // Parser names how a column's raw cell values are turned into typed values.
-type Parser string
+// The vocabulary is owned by the parse package, next to the parsers that
+// implement it, and re-exported here so plan and parse cannot drift apart.
+type Parser = parse.Parser
 
 const (
-	ParserText      Parser = "text"
-	ParserInt       Parser = "int"
-	ParserMoney     Parser = "money"
-	ParserPercent   Parser = "percent"
-	ParserDate      Parser = "date"
-	ParserBool      Parser = "bool"
-	ParserEmailList Parser = "email_list"
-	ParserFullName  Parser = "full_name"
+	ParserText      = parse.ParserText
+	ParserInt       = parse.ParserInt
+	ParserMoney     = parse.ParserMoney
+	ParserPercent   = parse.ParserPercent
+	ParserDate      = parse.ParserDate
+	ParserBool      = parse.ParserBool
+	ParserEmailList = parse.ParserEmailList
+	ParserFullName  = parse.ParserFullName
 )
 
 // SheetRole says what the importer does with a sheet.

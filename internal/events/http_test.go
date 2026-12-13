@@ -67,29 +67,31 @@ func connect(t *testing.T, srv *httptest.Server, lastID string) *sseClient {
 		t.Fatalf("content-type %q", ct)
 	}
 	c := &sseClient{frames: make(chan sseFrame, 100)}
-	go func() {
-		defer resp.Body.Close()
-		defer close(c.frames)
-		sc := bufio.NewScanner(resp.Body)
-		var f sseFrame
-		for sc.Scan() {
-			line := sc.Text()
-			switch {
-			case line == "":
-				if f != (sseFrame{}) {
-					c.frames <- f
-				}
-				f = sseFrame{}
-			case strings.HasPrefix(line, "id: "):
-				f.id = line[4:]
-			case strings.HasPrefix(line, "event: "):
-				f.event = line[7:]
-			case strings.HasPrefix(line, "data: "):
-				f.data = line[6:]
-			}
-		}
-	}()
+	go readFrames(resp, c)
 	return c
+}
+
+func readFrames(resp *http.Response, c *sseClient) {
+	defer resp.Body.Close()
+	defer close(c.frames)
+	sc := bufio.NewScanner(resp.Body)
+	var f sseFrame
+	for sc.Scan() {
+		line := sc.Text()
+		switch {
+		case line == "":
+			if f != (sseFrame{}) {
+				c.frames <- f
+			}
+			f = sseFrame{}
+		case strings.HasPrefix(line, "id: "):
+			f.id = line[4:]
+		case strings.HasPrefix(line, "event: "):
+			f.event = line[7:]
+		case strings.HasPrefix(line, "data: "):
+			f.data = line[6:]
+		}
+	}
 }
 
 func (c *sseClient) next(t *testing.T) sseFrame {
@@ -291,4 +293,58 @@ func TestMarkRead(t *testing.T) {
 	if code := post(t, srv.URL+"/notifications/nope/read"); code != 400 {
 		t.Fatalf("malformed: %d", code)
 	}
+}
+
+// The per-job stream carries only that import's pipeline events (replayed
+// from the notifications store, then live) and nothing from other imports.
+func TestSSE_JobStreamFiltered(t *testing.T) {
+	d := newDB(t)
+	ctx := context.Background()
+	var a, b string
+	if err := d.SQL.QueryRow(`INSERT INTO import_jobs (file_name, file_ext, file_size, upload_id, storage_key, status)
+		VALUES ('a.xlsx','xlsx',1,'upa','k','profiling') RETURNING id::text`).Scan(&a); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.SQL.QueryRow(`INSERT INTO import_jobs (file_name, file_ext, file_size, upload_id, storage_key, status)
+		VALUES ('b.xlsx','xlsx',1,'upb','k','profiling') RETURNING id::text`).Scan(&b); err != nil {
+		t.Fatal(err)
+	}
+	stageFor := func(job uuid.UUID, stage string) {
+		if err := d.WithTx(ctx, func(tx *db.Tx) error {
+			return events.NotifyStage(ctx, tx, job, stage, "started")
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	aID := uuid.MustParse(a)
+	stageFor(aID, "profile")
+	stageFor(uuid.MustParse(b), "profile")
+
+	srv := startServer(t, d)
+	c := connectPath(t, srv, "/events/jobs/"+a)
+	if f := c.next(t); f.event != "notification" || !strings.Contains(f.data, `"kind":"gyver_stage"`) || !strings.Contains(f.data, a) {
+		t.Fatalf("replay: %+v", f)
+	}
+	// Live: b's event must not arrive, a's must.
+	stageFor(uuid.MustParse(b), "split")
+	c.expectNone(t)
+	stageFor(aID, "split")
+	if f := c.next(t); f.event != "notification" || !strings.Contains(f.data, `"stage":"split"`) {
+		t.Fatalf("live: %+v", f)
+	}
+	c.expectNone(t)
+}
+
+func connectPath(t *testing.T, srv *httptest.Server, path string) *sseClient {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	req, _ := http.NewRequestWithContext(ctx, "GET", srv.URL+path, nil)
+	resp, err := srv.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &sseClient{frames: make(chan sseFrame, 100)}
+	go readFrames(resp, c)
+	return c
 }

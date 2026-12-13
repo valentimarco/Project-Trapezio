@@ -4,7 +4,7 @@ import (
 	"reflect"
 	"testing"
 
-	"gyver/internal/importer/plan"
+	"gyver/internal/pipeline/plan"
 )
 
 func TestCatalog_ExactValues(t *testing.T) {

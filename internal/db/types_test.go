@@ -1,6 +1,7 @@
 package db_test
 
 import (
+	"encoding/json"
 	"reflect"
 	"testing"
 
@@ -49,5 +50,19 @@ func TestJSONB_RoundTrip(t *testing.T) {
 	}
 	if !reflect.DeepEqual(in.V, out.V) {
 		t.Fatalf("%v != %v", in.V, out.V)
+	}
+}
+
+// A JSONB field in an API response renders as its value: GET /imports/:id
+// served the report as {"V": {...}} because the wrapper had no MarshalJSON.
+func TestJSONB_MarshalJSONIsTheValue(t *testing.T) {
+	got, err := json.Marshal(struct {
+		Report db.JSONB[map[string]any] `json:"report"`
+	}{db.JSONB[map[string]any]{V: map[string]any{"counts": map[string]any{"committed_records": 3}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `{"report":{"counts":{"committed_records":3}}}`; string(got) != want {
+		t.Fatalf("json = %s, want %s", got, want)
 	}
 }

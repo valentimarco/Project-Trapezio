@@ -9,6 +9,8 @@ x-app: &app
   # services; 45s gives the stop flow room before Docker SIGKILLs.
   stop_grace_period: 45s
   depends_on:
+    postgres:
+      condition: service_healthy
     migrate:
       condition: service_completed_successfully
   healthcheck:
@@ -49,6 +51,9 @@ services:
 
   api:
     <<: *app
+    depends_on:
+      ollama:
+        condition: service_started
     command: ["serve"]
     ports:
       - "8080:8080"
@@ -59,14 +64,38 @@ services:
 
   frontend:
     build: ./frontend
+    depends_on:
+      api:
+        condition: service_started
     ports:
       - "3000:3000"
     environment:
       API_URL: http://localhost:8080
 
   ollama:
-    profiles: ["llm"]
     image: ollama/ollama
+    container_name: ollama
+    tty: true
+    restart: unless-stopped
+    environment:
+      # Full GPU offload: f16 KV cache at 4096 ctx (~640 MiB) was pushing the
+      # last 5 layers back to CPU (16% CPU / 84% GPU). q8_0 KV got 39/41
+      # (9% CPU / 91% GPU); q4_0 KV (~85+85 MiB) targets the last 2 layers.
+      - OLLAMA_FLASH_ATTENTION=1
+      - OLLAMA_KV_CACHE_TYPE=q8_0
+      - OLLAMA_KEEP_ALIVE=24h
+    expose:
+      - 11434
+    # Host access for cmd/smokellm (manual smoke tests); remove when done.
+    ports:
+      - "127.0.0.1:11434:11434"
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
     volumes:
       - ollama:/root/.ollama
 

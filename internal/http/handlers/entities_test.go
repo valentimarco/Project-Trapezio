@@ -12,13 +12,15 @@ import (
 	"gyver/internal/db"
 	"gyver/internal/db/dbtest"
 	apphttp "gyver/internal/http"
+	"gyver/internal/storage"
 )
 
 func TestMain(m *testing.M) { dbtest.Main(m) }
 
 type env struct {
-	srv *httptest.Server
-	db  *db.DB
+	srv   *httptest.Server
+	db    *db.DB
+	store *storage.Local
 }
 
 func setup(t *testing.T) env {
@@ -26,7 +28,7 @@ func setup(t *testing.T) env {
 	d := dbtest.New(t)
 	srv := httptest.NewServer(apphttp.NewServer(apphttp.Deps{Config: config.Config{}, DB: d}))
 	t.Cleanup(srv.Close)
-	return env{srv, d}
+	return env{srv: srv, db: d, store: nil}
 }
 
 func (e env) do(t *testing.T, method, path, body string) (int, map[string]any) {

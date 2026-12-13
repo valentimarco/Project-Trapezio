@@ -85,8 +85,22 @@ func TestNormPerson(t *testing.T) {
 	if err := d.SQL.QueryRow(`SELECT norm_person('Mário','De  Luca')`).Scan(&got); err != nil {
 		t.Fatal(err)
 	}
-	if got != "mario de luca" {
+	// The key ignores name order: tokens are sorted, so a sheet writing
+	// "Surname Name" keys the same person as one writing "Name Surname".
+	if got != "de luca mario" {
 		t.Fatalf("got %q", got)
+	}
+	for _, p := range [][4]string{
+		{"Andrea", "Fabbri", "Fabbri", "Andrea"},
+		{"Mário", "De  Luca", "De Luca", "Mario"},
+	} {
+		var a, b string
+		if err := d.SQL.QueryRow(`SELECT norm_person($1,$2), norm_person($3,$4)`, p[0], p[1], p[2], p[3]).Scan(&a, &b); err != nil {
+			t.Fatal(err)
+		}
+		if a != b {
+			t.Errorf("norm_person(%q,%q) = %q, norm_person(%q,%q) = %q, want equal", p[0], p[1], a, p[2], p[3], b)
+		}
 	}
 	if err := d.SQL.QueryRow(`SELECT norm_am('  Gïulia   Bianchi ')`).Scan(&got); err != nil {
 		t.Fatal(err)

@@ -34,6 +34,12 @@ var (
 func instance() *validator.Validate {
 	once.Do(func() {
 		v = validator.New(validator.WithRequiredStructEnabled())
+		// RegisterTagNameFunc is the validator library's own reflection-based
+		// extension point: it configures how validator/v10 reads struct tags,
+		// mirroring the reflection the library itself is built on. It runs
+		// once per process (the sync.Once below, at first use) and has zero
+		// hot-path cost; this is library-init reflection, not reflection in
+		// our production code.
 		v.RegisterTagNameFunc(func(f reflect.StructField) string {
 			name := strings.SplitN(f.Tag.Get("json"), ",", 2)[0]
 			if name == "-" || name == "" {

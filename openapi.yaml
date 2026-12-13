@@ -1,0 +1,1957 @@
+openapi: 3.1.0
+info:
+  title: Gyver API
+  version: 0.1.0
+  description: |
+    Backend of Gyver: clients, candidates, account managers, placements,
+    subscriptions and invoices, plus the Excel import pipeline that turns a
+    tracking workbook into those records with three human review steps.
+
+    ## Conventions
+    - JSON everywhere except the tus upload (`/uploads`) and the SSE streams.
+    - **Money and percentages are strings** with exactly 2 decimals in
+      responses (`"35000.00"`, `"15.50"`); requests accept a string or a
+      number. Percentages are 0–100. Never parse them as floats for display
+      math.
+    - **Dates** are `YYYY-MM-DD` strings; timestamps are RFC 3339.
+    - **Lists** return `{items, total}` and take `?limit=` (1–200, default 50,
+      larger values are clamped to 200) and `?offset=` (default 0). `total`
+      counts the whole filtered set, not the page.
+    - Request bodies are decoded strictly: an unknown field is a `400`.
+    - **Errors** always use the envelope `{"error": {"code", "message", "details"?}}`.
+      `details` is a list of `{field, rule, message}` for field validation,
+      a list of strings for the import gates (confirm, diff), or
+      `{"status": "<current>"}` for `wrong_state`.
+
+    ## Import pipeline
+    An import moves through these statuses (`ImportStatus`); the three
+    `awaiting_*` ones wait for the user, everything else is a background job:
+
+    `uploaded → profiling → awaiting_review` (review 1: the sheet plans)
+    `→ splitting → processing → resolving → awaiting_matches` (review 2: entities and rows)
+    `→ diffing → awaiting_commit` (review 3: conflicts)
+    `→ commit_queued → committing → completed`; any non-committing state can
+    go to `cancelled`, a job error ends in `failed`.
+
+    1. **Upload** the file with tus (`/uploads`). The final `PATCH` answers
+       with the new import's id in the `Gyver-Import-Id` header.
+    2. **Review 1, plan** (`awaiting_review`): `GET /imports/{id}/plan`, edit
+       with `PUT /imports/{id}/plan`, then `POST /imports/{id}/confirm`.
+    3. **Review 2, matches and rows** (`awaiting_matches`): decide every match
+       (`GET/PUT /imports/{id}/matches`), fix rows
+       (`GET /imports/{id}/rows`, `PATCH /imports/{id}/sheets/{sheetId}/rows/{row}`),
+       then `POST /imports/{id}/diff`.
+    4. **Review 3, conflicts** (`awaiting_commit`): `GET/PUT /imports/{id}/conflicts`,
+       then `POST /imports/{id}/commit` (or `POST /imports/{id}/reopen-matches`
+       to go back to step 3).
+    5. Follow progress with SSE (`/events/jobs/{id}`) or by polling
+       `GET /imports/{id}`; the final report is on the import.
+
+    An action outside its status answers `409 wrong_state` with the current
+    status in `details`.
+security: []
+servers:
+  - url: http://localhost:8080
+    description: Local development (compose `api` service)
+tags:
+  - name: health
+    description: Liveness.
+  - name: clients
+    description: Companies that pay placement fees and subscriptions.
+  - name: candidates
+    description: Engineers placed at clients.
+  - name: account-managers
+    description: The agency's people who own placements.
+  - name: placements
+    description: A candidate placed at a client, the fee's basis.
+  - name: subscriptions
+    description: Recurring client fees.
+  - name: invoices
+    description: Generated invoices; only notes and PO number are editable.
+  - name: uploads
+    description: tus 1.0.0 resumable upload (use tus-js-client).
+  - name: imports
+    description: Excel/CSV imports and their lifecycle.
+  - name: import-review
+    description: The three review steps of an import.
+  - name: import-mappings
+    description: Sheet layouts remembered by header signature.
+  - name: events
+    description: Server-sent events and the notification inbox.
+
+paths:
+  /healthz:
+    get:
+      operationId: healthz
+      tags: [health]
+      summary: Liveness and database check
+      responses:
+        "200":
+          description: Healthy
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, const: ok }
+        "503":
+          $ref: "#/components/responses/Error"
+
+  # ---------------------------------------------------------------- clients
+  /clients:
+    get:
+      operationId: listClients
+      tags: [clients]
+      summary: List clients
+      parameters:
+        - $ref: "#/components/parameters/Q"
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Offset"
+      responses:
+        "200":
+          description: A page of clients
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ClientList" }
+        "400": { $ref: "#/components/responses/Error" }
+    post:
+      operationId: createClient
+      tags: [clients]
+      summary: Create a client
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ClientInput" }
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Client" }
+        "400": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+  /clients/{id}:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    get:
+      operationId: getClient
+      tags: [clients]
+      summary: Get a client
+      responses:
+        "200":
+          description: The client
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Client" }
+        "404": { $ref: "#/components/responses/Error" }
+    put:
+      operationId: updateClient
+      tags: [clients]
+      summary: Replace a client's editable fields
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ClientInput" }
+      responses:
+        "200":
+          description: Updated
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Client" }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: deleteClient
+      tags: [clients]
+      summary: Delete a client
+      description: "`409 in_use` while placements, subscriptions or invoices reference it."
+      responses:
+        "204": { description: "Deleted" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+
+  # ------------------------------------------------------------- candidates
+  /candidates:
+    get:
+      operationId: listCandidates
+      tags: [candidates]
+      summary: List candidates
+      parameters:
+        - $ref: "#/components/parameters/Q"
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Offset"
+      responses:
+        "200":
+          description: A page of candidates
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CandidateList" }
+        "400": { $ref: "#/components/responses/Error" }
+    post:
+      operationId: createCandidate
+      tags: [candidates]
+      summary: Create a candidate
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CandidateInput" }
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Candidate" }
+        "400": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+  /candidates/{id}:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    get:
+      operationId: getCandidate
+      tags: [candidates]
+      summary: Get a candidate
+      responses:
+        "200":
+          description: The candidate
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Candidate" }
+        "404": { $ref: "#/components/responses/Error" }
+    put:
+      operationId: updateCandidate
+      tags: [candidates]
+      summary: Replace a candidate's editable fields
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CandidateInput" }
+      responses:
+        "200":
+          description: Updated
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Candidate" }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: deleteCandidate
+      tags: [candidates]
+      summary: Delete a candidate
+      responses:
+        "204": { description: "Deleted" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+
+  # ------------------------------------------------------- account managers
+  /account-managers:
+    get:
+      operationId: listAccountManagers
+      tags: [account-managers]
+      summary: List account managers
+      parameters:
+        - $ref: "#/components/parameters/Q"
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Offset"
+      responses:
+        "200":
+          description: A page of account managers
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AccountManagerList" }
+        "400": { $ref: "#/components/responses/Error" }
+    post:
+      operationId: createAccountManager
+      tags: [account-managers]
+      summary: Create an account manager
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AccountManagerInput" }
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AccountManager" }
+        "400": { $ref: "#/components/responses/Error" }
+        "409":
+          description: "`duplicate`: the email is already used."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+  /account-managers/{id}:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    get:
+      operationId: getAccountManager
+      tags: [account-managers]
+      summary: Get an account manager
+      responses:
+        "200":
+          description: The account manager
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AccountManager" }
+        "404": { $ref: "#/components/responses/Error" }
+    put:
+      operationId: updateAccountManager
+      tags: [account-managers]
+      summary: Replace an account manager's editable fields
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AccountManagerInput" }
+      responses:
+        "200":
+          description: Updated
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AccountManager" }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: deleteAccountManager
+      tags: [account-managers]
+      summary: Delete an account manager
+      responses:
+        "204": { description: "Deleted" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+
+  # ------------------------------------------------------------- placements
+  /placements:
+    get:
+      operationId: listPlacements
+      tags: [placements]
+      summary: List placements
+      parameters:
+        - { name: client_id, in: query, schema: { type: string, format: uuid } }
+        - { name: candidate_id, in: query, schema: { type: string, format: uuid } }
+        - name: active
+          in: query
+          description: "`true` lists only the active placements (the `active_placements` view)."
+          schema: { type: boolean, default: false }
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Offset"
+      responses:
+        "200":
+          description: A page of placements
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PlacementList" }
+        "400": { $ref: "#/components/responses/Error" }
+    post:
+      operationId: createPlacement
+      tags: [placements]
+      summary: Create a placement
+      description: |
+        `fee_percentage` defaults to the client's. A reference to a missing
+        client, candidate or account manager is `422 invalid_reference`; the
+        natural key (client, candidate, signed_at) is unique (`409 duplicate`).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PlacementInput" }
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Placement" }
+        "400": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+  /placements/{id}:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    get:
+      operationId: getPlacement
+      tags: [placements]
+      summary: Get a placement
+      responses:
+        "200":
+          description: The placement
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Placement" }
+        "404": { $ref: "#/components/responses/Error" }
+    put:
+      operationId: updatePlacement
+      tags: [placements]
+      summary: Replace a placement's editable fields
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PlacementInput" }
+      responses:
+        "200":
+          description: Updated
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Placement" }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: deletePlacement
+      tags: [placements]
+      summary: Delete a placement
+      responses:
+        "204": { description: "Deleted" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+
+  # ---------------------------------------------------------- subscriptions
+  /subscriptions:
+    get:
+      operationId: listSubscriptions
+      tags: [subscriptions]
+      summary: List subscriptions
+      parameters:
+        - { name: client_id, in: query, schema: { type: string, format: uuid } }
+        - { name: status, in: query, schema: { $ref: "#/components/schemas/SubscriptionStatus" } }
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Offset"
+      responses:
+        "200":
+          description: A page of subscriptions
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SubscriptionList" }
+        "400": { $ref: "#/components/responses/Error" }
+    post:
+      operationId: createSubscription
+      tags: [subscriptions]
+      summary: Create a subscription
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SubscriptionInput" }
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Subscription" }
+        "400": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+  /subscriptions/{id}:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    get:
+      operationId: getSubscription
+      tags: [subscriptions]
+      summary: Get a subscription
+      responses:
+        "200":
+          description: The subscription
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Subscription" }
+        "404": { $ref: "#/components/responses/Error" }
+    put:
+      operationId: updateSubscription
+      tags: [subscriptions]
+      summary: Replace a subscription's editable fields
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SubscriptionInput" }
+      responses:
+        "200":
+          description: Updated
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Subscription" }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: deleteSubscription
+      tags: [subscriptions]
+      summary: Delete a subscription
+      responses:
+        "204": { description: "Deleted" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+
+  # --------------------------------------------------------------- invoices
+  /invoices:
+    get:
+      operationId: listInvoices
+      tags: [invoices]
+      summary: List invoices (without their charges)
+      parameters:
+        - { name: client_id, in: query, schema: { type: string, format: uuid } }
+        - { name: status, in: query, schema: { $ref: "#/components/schemas/InvoiceStatus" } }
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Offset"
+      responses:
+        "200":
+          description: A page of invoices
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/InvoiceList" }
+        "400": { $ref: "#/components/responses/Error" }
+  /invoices/{id}:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    get:
+      operationId: getInvoice
+      tags: [invoices]
+      summary: Get an invoice with its charges
+      responses:
+        "200":
+          description: The invoice
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Invoice" }
+        "404": { $ref: "#/components/responses/Error" }
+    patch:
+      operationId: patchInvoice
+      tags: [invoices]
+      summary: Edit an invoice's notes or PO number
+      description: |
+        Only `notes` and `po_number` are editable, with a mandatory
+        `audit_reason`. At least one of the two must be present; an empty
+        string clears it.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/InvoicePatch" }
+      responses:
+        "200":
+          description: Updated
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Invoice" }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+
+  # ---------------------------------------------------------------- uploads
+  /uploads/:
+    post:
+      operationId: createUpload
+      tags: [uploads]
+      summary: Create a tus upload
+      description: |
+        tus 1.0.0 creation. Accepted extensions: `xlsx`, `xlsm`, `csv` (an
+        `.xls` file is refused with a hint to save it as `.xlsx`). The file is
+        checked before any byte is sent. Errors are tusd's plain-text bodies.
+      parameters:
+        - { name: Tus-Resumable, in: header, required: true, schema: { type: string, const: 1.0.0 } }
+        - name: Upload-Length
+          in: header
+          required: true
+          schema: { type: integer, minimum: 1 }
+        - name: Upload-Metadata
+          in: header
+          required: true
+          description: tus metadata; must contain `filename <base64 of the file name>`.
+          schema: { type: string, example: "filename YmVzdC54bHN4" }
+        - name: Idempotency-Key
+          in: header
+          description: |
+            Same key while an import is live (not failed or cancelled) → the
+            same import is returned instead of a new one.
+          schema: { type: string }
+        - { name: X-PostHog-Distinct-Id, in: header, schema: { type: string } }
+        - { name: X-PostHog-Session-Id, in: header, schema: { type: string } }
+      responses:
+        "201":
+          description: Upload created
+          headers:
+            Location:
+              description: Absolute URL of the upload resource (`/uploads/{uploadId}`).
+              schema: { type: string, format: uri }
+        "400":
+          description: "`ERR_MISSING_FILENAME` or `ERR_UNSUPPORTED_EXT` (text body)."
+        "413":
+          description: "`ERR_UPLOAD_TOO_LARGE` (text body)."
+  /uploads/{uploadId}:
+    parameters:
+      - { name: uploadId, in: path, required: true, schema: { type: string } }
+      - { name: Tus-Resumable, in: header, required: true, schema: { type: string, const: 1.0.0 } }
+    head:
+      operationId: getUploadOffset
+      tags: [uploads]
+      summary: Current offset of an upload (resume)
+      responses:
+        "200":
+          description: Upload state
+          headers:
+            Upload-Offset: { schema: { type: integer } }
+            Upload-Length: { schema: { type: integer } }
+        "404": { description: "Unknown upload" }
+    patch:
+      operationId: sendUploadBytes
+      tags: [uploads]
+      summary: Send bytes
+      description: |
+        When the last byte arrives the import is created and profiling is
+        queued; that response carries the import id. An identical file to a
+        completed import becomes an import that is cancelled at once with
+        `duplicate_of` set.
+      parameters:
+        - { name: Upload-Offset, in: header, required: true, schema: { type: integer } }
+      requestBody:
+        required: true
+        content:
+          application/offset+octet-stream:
+            schema: { type: string, format: binary }
+      responses:
+        "204":
+          description: Bytes accepted
+          headers:
+            Upload-Offset: { schema: { type: integer } }
+            Gyver-Import-Id:
+              description: Only on the response that completes the upload.
+              schema: { type: string, format: uuid }
+        "409": { description: "Offset mismatch" }
+
+  # ---------------------------------------------------------------- imports
+  /imports:
+    get:
+      operationId: listImports
+      tags: [imports]
+      summary: List imports
+      parameters:
+        - name: needs_action
+          in: query
+          description: "`true`: only the imports waiting for the user (the three `awaiting_*` statuses)."
+          schema: { type: boolean }
+        - { name: status, in: query, schema: { $ref: "#/components/schemas/ImportStatus" } }
+        - name: upload_id
+          in: query
+          description: The tus upload id (find the import of an upload).
+          schema: { type: string }
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Offset"
+      responses:
+        "200":
+          description: A page of imports
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ImportList" }
+        "400": { $ref: "#/components/responses/Error" }
+  /imports/{id}:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    get:
+      operationId: getImport
+      tags: [imports]
+      summary: Get an import (status, counters, report)
+      description: Safe to poll; SSE `/events/jobs/{id}` pushes the same changes.
+      responses:
+        "200":
+          description: The import
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Import" }
+        "404": { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: deleteImport
+      tags: [imports]
+      summary: Delete an import's record
+      description: |
+        Only `completed`, `failed` or `cancelled` imports. Removes the import's
+        own tables and files; the clients, candidates, placements,
+        subscriptions and invoices it wrote stay.
+      responses:
+        "204": { description: "Deleted" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /imports/{id}/cancel:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    post:
+      operationId: cancelImport
+      tags: [imports]
+      summary: Cancel an import
+      description: |
+        Any status except `committing`. Records already committed and entities
+        already created stay; the report lists what was kept and dropped.
+      responses:
+        "200":
+          description: Cancelled
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/StatusChange" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+
+  /imports/{id}/plan:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    get:
+      operationId: getImportPlan
+      tags: [import-review]
+      summary: "Review 1: the sheet plans, paginated by sheet"
+      parameters:
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Offset"
+      responses:
+        "200":
+          description: The import's sheets in file order
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [sheets, total]
+                properties:
+                  sheets:
+                    type: array
+                    items: { $ref: "#/components/schemas/PlanSheet" }
+                  total: { type: integer }
+        "404": { $ref: "#/components/responses/Error" }
+    put:
+      operationId: updateImportPlan
+      tags: [import-review]
+      summary: "Review 1: save edited plans"
+      description: |
+        Only in `awaiting_review`. Each named sheet's plan is replaced (and
+        cleaned: out-of-range columns dropped, with a warning). The preview
+        of `GET .../plan` reflects the edit immediately.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [sheets]
+              properties:
+                sheets:
+                  type: array
+                  minItems: 1
+                  items:
+                    type: object
+                    required: [sheet_id, plan]
+                    properties:
+                      sheet_id: { type: string, format: uuid }
+                      plan: { $ref: "#/components/schemas/SheetPlan" }
+      responses:
+        "200":
+          description: Saved
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [warnings]
+                properties:
+                  warnings: { type: array, items: { type: string } }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+  /imports/{id}/plan/sheets/{sheetId}:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+      - { name: sheetId, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      operationId: getImportPlanSheet
+      tags: [import-review]
+      summary: "Review 1: one sheet's plan"
+      responses:
+        "200":
+          description: The sheet
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PlanSheet" }
+        "404": { $ref: "#/components/responses/Error" }
+  /imports/{id}/confirm:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    post:
+      operationId: confirmImportPlan
+      tags: [import-review]
+      summary: "Review 1: confirm the plans and start splitting"
+      description: |
+        Only in `awaiting_review`. Refused with `422` (`details`: list of
+        messages naming the sheet) when a records sheet has no header row,
+        maps no column at all (an LLM failure falls back to such an empty
+        plan: map it or set role `skip`), or maps placement/subscription/client
+        fields without the identity they need. On success the column plans
+        are remembered for the next file with the same headers.
+      responses:
+        "202":
+          description: Splitting started
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/StatusChange" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+
+  /imports/{id}/matches:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    get:
+      operationId: listImportMatches
+      tags: [import-review]
+      summary: "Review 2: the resolved entities"
+      description: |
+        One match per normalized key (a client, candidate or account manager
+        as the file names it, all spellings merged). Ordered by entity, then
+        display name.
+      parameters:
+        - { name: entity, in: query, schema: { $ref: "#/components/schemas/MatchEntity" } }
+        - { name: decision, in: query, schema: { $ref: "#/components/schemas/MatchDecision" } }
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Offset"
+      responses:
+        "200":
+          description: A page of matches
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MatchList" }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+    put:
+      operationId: decideImportMatches
+      tags: [import-review]
+      summary: "Review 2: decide matches (bulk)"
+      description: |
+        Only in `awaiting_matches`, all decisions in one transaction, applied
+        in order:
+        - `link` requires `matched_id` (an existing entity of the same type).
+          Linking an entity another match already links turns this one into a
+          merge into that match.
+        - `create` must not carry `matched_id`. A create needs the
+          attributes its entity requires before the diff can start: client
+          `fee_percentage`, candidate `first_name` and `last_name`.
+        - `merge` requires `merged_into` (a match of the same entity that is
+          not itself a merge); matches merged into this one are re-pointed.
+        `attributes` are merged into the match's attributes.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [decisions]
+              properties:
+                decisions:
+                  type: array
+                  minItems: 1
+                  items: { $ref: "#/components/schemas/MatchDecisionInput" }
+      responses:
+        "200":
+          description: Applied
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Updated" }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+  /imports/{id}/rows:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    get:
+      operationId: listImportRows
+      tags: [import-review]
+      summary: "Review 2: the parsed rows"
+      parameters:
+        - { name: status, in: query, schema: { $ref: "#/components/schemas/RowStatus" } }
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Offset"
+      responses:
+        "200":
+          description: A page of rows, by sheet then row number
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RowList" }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /imports/{id}/sheets/{sheetId}/rows/{row}:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+      - { name: sheetId, in: path, required: true, schema: { type: string, format: uuid } }
+      - { name: row, in: path, required: true, schema: { type: integer, minimum: 1 } }
+    patch:
+      operationId: patchImportRow
+      tags: [import-review]
+      summary: "Review 2: fix or skip one row"
+      description: |
+        Only in `awaiting_matches`. `values` are raw cell values keyed by plan
+        target (or extra header); the row is re-parsed and re-validated with
+        the pipeline's own code and the import counters move. Changing a
+        client, candidate or account manager name re-keys the row (creating
+        or dropping a match as needed). `skip: true` takes the row out.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                values:
+                  type: object
+                  additionalProperties: { type: string }
+                  example: { "placement.start_date": "01/03/2026", "candidate.full_name": "Mario Rossi" }
+                skip: { type: boolean, default: false }
+      responses:
+        "200":
+          description: The row after the fix
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Row" }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+  /imports/{id}/diff:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    post:
+      operationId: startImportDiff
+      tags: [import-review]
+      summary: "Review 2 → 3: start the diff"
+      description: |
+        Only in `awaiting_matches`. Refused with `422` (`details`: list of
+        messages) while a match is pending or a create match lacks a required
+        attribute. `409 stage_job_duplicate` if a diff is already queued.
+      responses:
+        "202":
+          description: Diff started
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/StatusChange" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+
+  /imports/{id}/conflicts:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    get:
+      operationId: listImportConflicts
+      tags: [import-review]
+      summary: "Review 3: conflicts and the commit summary"
+      description: |
+        Two kinds:
+        - `within_file`: the file holds different values for one field of one
+          record or entity; `options` lists them, `chosen_value` is the
+          pre-selected one (always set). Picked with `chosen_value`.
+        - `db_vs_file`: the database and the file disagree; `decision`
+          is pre-selected `take_file`. Decided with `take_file` / `keep_db`.
+          An empty file cell is never a conflict: it never clears data.
+
+        Fields: placement `start_date`, `end_date`, `ral`, `fee_percentage`
+        and its `account_manager` (options are match ids); subscription
+        `amount`, `renewal_day`, `cancelled_at`; client `courtesy_emails`,
+        `requires_po`, `fee_percentage` (within_file only); candidate
+        `birth_date`, `nationality`, `role`; account manager `email`; and the
+        **names**: `client.name`, `account_manager.name` (a spelling) and
+        `candidate.name`, whose value is the JSON text of
+        `{"first_name","last_name"}` (one choice for a swapped split).
+        A within-file name pre-selects the most frequent spelling; a
+        db_vs_file name with `take_file` renames the existing entity.
+      parameters:
+        - { name: kind, in: query, schema: { $ref: "#/components/schemas/ConflictKind" } }
+        - { name: entity, in: query, schema: { $ref: "#/components/schemas/ConflictEntity" } }
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Offset"
+      responses:
+        "200":
+          description: A page of conflicts plus the summary of what the commit would do
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ConflictList" }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+    put:
+      operationId: decideImportConflicts
+      tags: [import-review]
+      summary: "Review 3: decide conflicts (bulk)"
+      description: |
+        Only in `awaiting_commit`, all in one transaction. A `db_vs_file`
+        conflict takes `decision` only; a `within_file` one takes
+        `chosen_value` only, which must be one of its options (a
+        `candidate.name` value may come in any JSON key order). A pick
+        recomputes the owner's `db_vs_file` conflict for that field (it may
+        appear, change or disappear) and re-checks the affected records'
+        `blocked` state.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [decisions]
+              properties:
+                decisions:
+                  type: array
+                  minItems: 1
+                  items: { $ref: "#/components/schemas/ConflictDecisionInput" }
+      responses:
+        "200":
+          description: Applied
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Updated" }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+  /imports/{id}/reopen-matches:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    post:
+      operationId: reopenImportMatches
+      tags: [import-review]
+      summary: "Review 3 → 2: go back to the matches"
+      description: |
+        Only in `awaiting_commit` and only while the commit has written
+        nothing (`409 commit_started` otherwise). Drops the records and
+        conflicts; the diff runs again after the next `POST .../diff`.
+      responses:
+        "202":
+          description: Back to awaiting_matches
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/StatusChange" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /imports/{id}/commit:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    post:
+      operationId: commitImport
+      tags: [import-review]
+      summary: "Review 3: commit"
+      description: |
+        Only in `awaiting_commit`. Creates the new entities, then writes the
+        records in batches; blocked records are skipped and listed in the
+        report. If data changed under the import since the diff, the affected
+        part goes back to `awaiting_commit` for another look.
+      responses:
+        "202":
+          description: Commit queued
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/StatusChange" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+
+  /import-mappings:
+    get:
+      operationId: listImportMappings
+      tags: [import-mappings]
+      summary: List remembered sheet layouts (most recently used first)
+      parameters:
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Offset"
+      responses:
+        "200":
+          description: A page of mappings
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MappingList" }
+        "400": { $ref: "#/components/responses/Error" }
+  /import-mappings/{id}:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    delete:
+      operationId: deleteImportMapping
+      tags: [import-mappings]
+      summary: Forget a layout (the next file with these headers asks the LLM again)
+      responses:
+        "204": { description: "Deleted" }
+        "404": { $ref: "#/components/responses/Error" }
+
+  # ----------------------------------------------------------------- events
+  /events:
+    get:
+      operationId: streamEvents
+      tags: [events]
+      summary: Global event stream (SSE)
+      description: |
+        `text/event-stream`. Every stored notification is replayed after the
+        `Last-Event-ID` header (all of them when absent or unknown), then
+        live. Events:
+        - `event: notification`, with `id:` set, `data:` a `Notification`.
+          Pipeline stage changes are notifications of kind `gyver_stage`
+          whose `payload` is a `StageEvent`.
+        - `event: progress`, no id, never replayed, `data:` a `ProgressEvent`.
+
+        A `: ping` comment is sent every 25 s. Reconnect with
+        `Last-Event-ID` after a drop (the browser's EventSource does it).
+      parameters:
+        - { name: Last-Event-ID, in: header, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: |
+            The stream. Each event's `data:` line is JSON: a `Notification`
+            (`event: notification`) or a `ProgressEvent` (`event: progress`).
+          content:
+            text/event-stream:
+              schema:
+                type: string
+                description: SSE frames; see the `SSEData` schema for the data payloads.
+  /events/jobs/{id}:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    get:
+      operationId: streamImportEvents
+      tags: [events]
+      summary: One import's event stream (SSE)
+      description: |
+        Same format as `/events`, filtered to the events whose payload names
+        this import (`import_job_id`); the replay covers only this import's
+        notifications.
+      parameters:
+        - { name: Last-Event-ID, in: header, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: |
+            The stream. Each event's `data:` line is JSON: a `Notification`
+            (`event: notification`) or a `ProgressEvent` (`event: progress`).
+          content:
+            text/event-stream:
+              schema:
+                type: string
+                description: SSE frames; see the `SSEData` schema for the data payloads.
+        "404": { $ref: "#/components/responses/Error" }
+  /notifications:
+    get:
+      operationId: listNotifications
+      tags: [events]
+      summary: The notification inbox, newest first
+      parameters:
+        - name: unread
+          in: query
+          description: "`true`: only unread ones."
+          schema: { type: boolean }
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Offset"
+      responses:
+        "200":
+          description: A page of notifications
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/NotificationList" }
+        "400": { $ref: "#/components/responses/Error" }
+  /notifications/{id}/read:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    post:
+      operationId: markNotificationRead
+      tags: [events]
+      summary: Mark a notification read (idempotent)
+      responses:
+        "204": { description: "Marked" }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+
+components:
+  parameters:
+    Id:
+      name: id
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    Limit:
+      name: limit
+      in: query
+      schema: { type: integer, minimum: 1, maximum: 200, default: 50 }
+    Offset:
+      name: offset
+      in: query
+      schema: { type: integer, minimum: 0, default: 0 }
+    Q:
+      name: q
+      in: query
+      description: Case-insensitive substring search on the name (a candidate matches in either name order).
+      schema: { type: string }
+
+  responses:
+    Error:
+      description: |
+        Error envelope. Codes: `bad_request` (400), `not_found` (404),
+        `wrong_state`, `in_use`, `duplicate`, `stage_job_duplicate`,
+        `commit_started` (409), `validation_failed`, `invalid_reference` (422),
+        `unhealthy` (503), `internal` (500).
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+
+  schemas:
+    # ------------------------------------------------------------ common
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code: { type: string }
+            message: { type: string }
+            details:
+              description: |
+                `FieldError[]` for field validation, `string[]` for the
+                confirm and diff gates, `{"status": ImportStatus}` for
+                `wrong_state`.
+              oneOf:
+                - type: array
+                  items: { $ref: "#/components/schemas/FieldError" }
+                - type: array
+                  items: { type: string }
+                - type: object
+                  properties:
+                    status: { $ref: "#/components/schemas/ImportStatus" }
+    FieldError:
+      type: object
+      required: [field, rule, message]
+      properties:
+        field: { type: string }
+        rule: { type: string }
+        message: { type: string }
+    Money:
+      type: string
+      pattern: '^\d+\.\d{2}$'
+      description: Non-negative amount, 2 decimals.
+      example: "35000.00"
+    Percent:
+      type: string
+      pattern: '^\d{1,3}\.\d{2}$'
+      description: 0–100, 2 decimals.
+      example: "15.50"
+    MoneyInput:
+      oneOf: [{ type: string }, { type: number }]
+      description: Non-negative, at most 2 decimals (never rounded).
+    PercentInput:
+      oneOf: [{ type: string }, { type: number }]
+      description: 0–100, at most 2 decimals.
+    Date:
+      type: string
+      format: date
+      example: "2026-03-01"
+    Updated:
+      type: object
+      required: [updated]
+      properties:
+        updated: { type: integer, description: "Number of decisions applied." }
+    StatusChange:
+      type: object
+      required: [id, status]
+      properties:
+        id: { type: string, format: uuid }
+        status: { $ref: "#/components/schemas/ImportStatus" }
+
+    # -------------------------------------------------------- entities
+    BillingConfig:
+      type: object
+      properties:
+        courtesy_emails:
+          type: array
+          items: { type: string, format: email }
+        delivery:
+          type: string
+          enum: [email, invoicing_software]
+        requires_po: { type: boolean }
+    Client:
+      type: object
+      required: [id, name, fee_percentage, billing_config, created_at, updated_at]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        fee_percentage: { $ref: "#/components/schemas/Percent" }
+        billing_config: { $ref: "#/components/schemas/BillingConfig" }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    ClientInput:
+      type: object
+      required: [name, fee_percentage]
+      additionalProperties: false
+      properties:
+        name: { type: string, maxLength: 200 }
+        fee_percentage: { $ref: "#/components/schemas/PercentInput" }
+        billing_config: { $ref: "#/components/schemas/BillingConfig" }
+    ClientList:
+      type: object
+      required: [items, total]
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/Client" } }
+        total: { type: integer }
+
+    Candidate:
+      type: object
+      required: [id, first_name, last_name, birth_date, nationality, role, created_at, updated_at]
+      properties:
+        id: { type: string, format: uuid }
+        first_name: { type: string }
+        last_name: { type: string }
+        birth_date: { oneOf: [{ $ref: "#/components/schemas/Date" }, { type: "null" }] }
+        nationality: { type: [string, "null"] }
+        role: { type: [string, "null"] }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    CandidateInput:
+      type: object
+      required: [first_name, last_name]
+      additionalProperties: false
+      properties:
+        first_name: { type: string, maxLength: 200 }
+        last_name: { type: string, maxLength: 200 }
+        birth_date: { type: [string, "null"], format: date }
+        nationality: { type: [string, "null"], maxLength: 100 }
+        role: { type: [string, "null"], maxLength: 200 }
+    CandidateList:
+      type: object
+      required: [items, total]
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/Candidate" } }
+        total: { type: integer }
+
+    AccountManager:
+      type: object
+      required: [id, name, email, created_at, updated_at]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        email: { type: [string, "null"], format: email }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    AccountManagerInput:
+      type: object
+      required: [name]
+      additionalProperties: false
+      properties:
+        name: { type: string, maxLength: 200 }
+        email: { type: [string, "null"], format: email, maxLength: 254, description: "Unique when set." }
+    AccountManagerList:
+      type: object
+      required: [items, total]
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/AccountManager" } }
+        total: { type: integer }
+
+    Placement:
+      type: object
+      required: [id, client_id, candidate_id, account_manager_id, signed_at, start_date, end_date, ral, fee_percentage, created_at, updated_at]
+      properties:
+        id: { type: string, format: uuid }
+        client_id: { type: string, format: uuid }
+        candidate_id: { type: string, format: uuid }
+        account_manager_id: { type: string, format: uuid }
+        signed_at: { $ref: "#/components/schemas/Date" }
+        start_date: { oneOf: [{ $ref: "#/components/schemas/Date" }, { type: "null" }] }
+        end_date: { oneOf: [{ $ref: "#/components/schemas/Date" }, { type: "null" }] }
+        ral: { oneOf: [{ $ref: "#/components/schemas/Money" }, { type: "null" }] }
+        fee_percentage: { $ref: "#/components/schemas/Percent" }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    PlacementInput:
+      type: object
+      required: [client_id, candidate_id, account_manager_id, signed_at]
+      additionalProperties: false
+      properties:
+        client_id: { type: string, format: uuid }
+        candidate_id: { type: string, format: uuid }
+        account_manager_id: { type: string, format: uuid }
+        signed_at: { type: string, format: date }
+        start_date: { type: [string, "null"], format: date }
+        end_date: { type: [string, "null"], format: date, description: "Not before start_date." }
+        ral: { oneOf: [{ $ref: "#/components/schemas/MoneyInput" }, { type: "null" }] }
+        fee_percentage:
+          oneOf: [{ $ref: "#/components/schemas/PercentInput" }, { type: "null" }]
+          description: Omitted on create, copied from the client; omitted on update, kept.
+    PlacementList:
+      type: object
+      required: [items, total]
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/Placement" } }
+        total: { type: integer }
+
+    SubscriptionStatus:
+      type: string
+      enum: [active, cancelled]
+    Subscription:
+      type: object
+      required: [id, client_id, amount, renewal_day, status, started_at, cancelled_at, created_at, updated_at]
+      properties:
+        id: { type: string, format: uuid }
+        client_id: { type: string, format: uuid }
+        amount: { $ref: "#/components/schemas/Money" }
+        renewal_day: { type: integer, minimum: 1, maximum: 28 }
+        status: { $ref: "#/components/schemas/SubscriptionStatus" }
+        started_at: { $ref: "#/components/schemas/Date" }
+        cancelled_at: { oneOf: [{ $ref: "#/components/schemas/Date" }, { type: "null" }] }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    SubscriptionInput:
+      type: object
+      required: [client_id, amount, renewal_day, started_at]
+      additionalProperties: false
+      properties:
+        client_id: { type: string, format: uuid }
+        amount: { $ref: "#/components/schemas/MoneyInput" }
+        renewal_day: { type: integer, minimum: 1, maximum: 28 }
+        started_at: { type: string, format: date }
+        cancelled_at: { type: [string, "null"], format: date }
+        status: { $ref: "#/components/schemas/SubscriptionStatus" }
+    SubscriptionList:
+      type: object
+      required: [items, total]
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/Subscription" } }
+        total: { type: integer }
+
+    InvoiceStatus:
+      type: string
+      enum: [blocked, ready_for_review, issued]
+    InvoiceCharge:
+      type: object
+      required: [id, invoice_id, placement_id, subscription_id, description, amount, created_at, updated_at]
+      properties:
+        id: { type: string, format: uuid }
+        invoice_id: { type: string, format: uuid }
+        placement_id: { type: [string, "null"], format: uuid }
+        subscription_id: { type: [string, "null"], format: uuid }
+        description: { type: string }
+        amount: { $ref: "#/components/schemas/Money" }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    Invoice:
+      type: object
+      required: [id, client_id, number, kind, status, period_start, period_end, po_number, missing_fields, issued_at, notes, audit_reason, import_job_id, total, created_at, updated_at]
+      properties:
+        id: { type: string, format: uuid }
+        client_id: { type: string, format: uuid }
+        number: { type: [string, "null"] }
+        kind: { type: string, enum: [subscription, placement, both, manual] }
+        status: { $ref: "#/components/schemas/InvoiceStatus" }
+        period_start: { oneOf: [{ $ref: "#/components/schemas/Date" }, { type: "null" }] }
+        period_end: { oneOf: [{ $ref: "#/components/schemas/Date" }, { type: "null" }] }
+        po_number: { type: [string, "null"] }
+        missing_fields:
+          type: array
+          description: What blocks the invoice (free-form entries).
+          items: {}
+        issued_at: { type: [string, "null"], format: date-time }
+        notes: { type: [string, "null"] }
+        audit_reason: { type: [string, "null"] }
+        import_job_id:
+          type: [string, "null"]
+          format: uuid
+          description: The import that recorded this invoice as already issued.
+        total: { $ref: "#/components/schemas/Money" }
+        charges:
+          type: array
+          description: Only on `GET /invoices/{id}`.
+          items: { $ref: "#/components/schemas/InvoiceCharge" }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    InvoicePatch:
+      type: object
+      required: [audit_reason]
+      additionalProperties: false
+      properties:
+        notes: { type: [string, "null"], maxLength: 5000 }
+        po_number: { type: [string, "null"], maxLength: 200 }
+        audit_reason: { type: string, maxLength: 1000 }
+    InvoiceList:
+      type: object
+      required: [items, total]
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/Invoice" } }
+        total: { type: integer }
+
+    # ----------------------------------------------------------- imports
+    ImportStatus:
+      type: string
+      enum: [uploaded, profiling, awaiting_review, splitting, processing, resolving,
+        awaiting_matches, diffing, awaiting_commit, commit_queued, committing,
+        completed, failed, cancelled]
+    ImportListItem:
+      type: object
+      required: [id, status, file_name, file_ext, file_size, error, total_rows, processed_rows, committed_records, total_records, created_at, updated_at]
+      properties:
+        id: { type: string, format: uuid }
+        status: { $ref: "#/components/schemas/ImportStatus" }
+        file_name: { type: string }
+        file_ext: { type: string, enum: [xlsx, xlsm, csv] }
+        file_size: { type: integer }
+        error: { type: [string, "null"] }
+        total_rows: { type: integer }
+        processed_rows: { type: integer }
+        committed_records: { type: integer }
+        total_records: { type: [integer, "null"], description: "Known once the diff ran." }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    ImportList:
+      type: object
+      required: [items, total]
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/ImportListItem" } }
+        total: { type: integer }
+    Import:
+      type: object
+      required: [id, upload_id, file_name, file_ext, file_size, status, duplicate_of, total_rows, processed_rows, valid_rows, needs_review_rows, error_rows, skipped_rows, committed_records, total_records, done_chunks, total_chunks, error, report, started_at, finished_at, created_at, updated_at]
+      properties:
+        id: { type: string, format: uuid }
+        upload_id: { type: string }
+        file_name: { type: string }
+        file_ext: { type: string, enum: [xlsx, xlsm, csv] }
+        file_size: { type: integer }
+        status: { $ref: "#/components/schemas/ImportStatus" }
+        duplicate_of:
+          type: [string, "null"]
+          format: uuid
+          description: Set when the same file was already imported (this import is cancelled).
+        total_rows: { type: integer }
+        processed_rows: { type: integer }
+        valid_rows: { type: integer }
+        needs_review_rows: { type: integer }
+        error_rows: { type: integer }
+        skipped_rows: { type: integer }
+        committed_records: { type: integer }
+        total_records: { type: [integer, "null"] }
+        done_chunks: { type: integer }
+        total_chunks: { type: [integer, "null"] }
+        error: { type: [string, "null"] }
+        report: { $ref: "#/components/schemas/ImportReport" }
+        started_at: { type: [string, "null"], format: date-time }
+        finished_at: { type: [string, "null"], format: date-time }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    ImportReport:
+      type: object
+      description: |
+        Empty until the import completes or is cancelled. Written by the
+        commit (counts, not_imported, created_entities,
+        invoiced_amount_unknown, created_failed) or by a cancel (counts with
+        dropped_records, created_entities when the commit had started).
+      properties:
+        counts:
+          type: object
+          properties:
+            total_records: { type: integer }
+            committed_records: { type: integer }
+            blocked_records: { type: integer }
+            dropped_records: { type: integer, description: "Cancel only." }
+            rows_not_ready:
+              type: object
+              properties:
+                needs_review: { type: integer }
+                error: { type: integer }
+                skipped: { type: integer }
+        not_imported:
+          type: array
+          items:
+            type: object
+            properties:
+              seq: { type: integer }
+              kind: { type: string, enum: [placement, subscription] }
+              reason:
+                type: string
+                description: "`code: explanation`, e.g. `end_before_start: start 2026-06-01 > end 2026-05-01 (database)`."
+        created_entities:
+          type: object
+          properties:
+            clients: { type: array, items: { type: string, format: uuid } }
+            candidates: { type: array, items: { type: string, format: uuid } }
+            account_managers: { type: array, items: { type: string, format: uuid } }
+        invoiced_amount_unknown:
+          type: array
+          description: Record seqs committed as already invoiced whose amount is unknown.
+          items: { type: integer }
+        created_failed:
+          type: array
+          items:
+            type: object
+            properties:
+              match_id: { type: string, format: uuid }
+              entity: { $ref: "#/components/schemas/MatchEntity" }
+              error: { type: string }
+
+    # -------------------------------------------------------------- plan
+    Target:
+      type: string
+      description: A catalog field a column maps to; `extra` keeps the value unmapped, `ignore` drops it.
+      enum: [client.name, client.fee_percentage, client.courtesy_emails, client.requires_po,
+        candidate.full_name, candidate.first_name, candidate.last_name, candidate.birth_date,
+        candidate.nationality, candidate.role, account_manager.name, account_manager.email,
+        placement.signed_at, placement.start_date, placement.end_date, placement.ral,
+        placement.fee_percentage, placement.fee_amount, placement.fee_invoiced,
+        invoice.number, invoice.issued_at, subscription.amount, subscription.renewal_day,
+        subscription.started_at, subscription.cancelled_at, extra, ignore]
+    Parser:
+      type: string
+      enum: [text, int, money, percent, date, bool, email_list, full_name]
+    SheetRole:
+      type: string
+      description: "`records`: one record per row; `continuation`: same table as `continuation_of`, rows merged with it; `skip`: notes, pivots, empty."
+      enum: [records, continuation, skip]
+    PlanColumn:
+      type: object
+      required: [index, header, target, parser]
+      properties:
+        index: { type: integer, minimum: 0, description: "0-based column position." }
+        header: { type: string }
+        target: { $ref: "#/components/schemas/Target" }
+        parser: { $ref: "#/components/schemas/Parser" }
+        parser_options:
+          type: object
+          description: |
+            Per parser, all optional:
+            - `date`: `formats` (try order; known: `excel_serial`,
+              `yyyy-mm-dd`, `dd/mm/yyyy`, `mm/yyyy`, `month_name_it yyyy`,
+              `month_name_en yyyy` — every known format is tried anyway),
+              `granularity` `day` | `month`;
+            - `percent`: `scale` `auto` (≤ 1 is a fraction, > 1 a whole
+              percentage; the default) | `whole` (0.5 means 0.5%);
+            - `money`: `locale` (`it` for comma decimals);
+            - `full_name`: `order` `first_last` | `last_first`;
+            - `email_list`: `separator`.
+          additionalProperties: true
+        confidence: { type: number, minimum: 0, maximum: 1 }
+        rationale: { type: string }
+    SheetPlan:
+      type: object
+      required: [name, role, header_row, columns]
+      properties:
+        name: { type: string }
+        role: { $ref: "#/components/schemas/SheetRole" }
+        continuation_of: { type: [string, "null"], description: "The parent sheet's name." }
+        header_row: { type: integer, minimum: 0, description: "1-based header row; 0 only for skip sheets." }
+        skip_reason: { type: [string, "null"] }
+        columns: { type: array, items: { $ref: "#/components/schemas/PlanColumn" } }
+        defaults:
+          type: object
+          description: Sheet-level values for targets the file lacks (never remembered across files).
+          additionalProperties: { type: string }
+          example: { "account_manager.name": "Silvia Guidi" }
+    PreviewCell:
+      type: object
+      properties:
+        index: { type: integer }
+        header: { type: string }
+        target: { $ref: "#/components/schemas/Target" }
+        parser: { $ref: "#/components/schemas/Parser" }
+        raw: { type: string }
+        value:
+          description: |
+            The parsed value, `null` for an empty cell or an issue: a string
+            (text, money/percent as decimal strings), an RFC 3339 timestamp
+            at midnight UTC for dates, a number (int), a boolean, a string
+            array (email_list) or `{"first_name","last_name"}` (full_name).
+        issue:
+          oneOf:
+            - type: "null"
+            - type: object
+              properties:
+                code: { type: string, enum: [unparseable, name_ambiguous, out_of_range] }
+                message: { type: string }
+    PlanSheet:
+      type: object
+      required: [id, sheet_index, name, role, header_row, mapping_id, plan, plan_original, plan_source, samples, column_stats, total_rows, preview]
+      properties:
+        id: { type: string, format: uuid }
+        sheet_index: { type: integer }
+        name: { type: string }
+        role: { $ref: "#/components/schemas/SheetRole" }
+        continuation_of: { type: string, format: uuid, description: "Present when the parent sheet was resolved." }
+        header_row: { type: [integer, "null"] }
+        mapping_id: { type: [string, "null"], format: uuid, description: "Set when the plan came from a remembered layout." }
+        plan: { $ref: "#/components/schemas/SheetPlan" }
+        plan_original: { $ref: "#/components/schemas/SheetPlan" }
+        plan_source:
+          type: string
+          enum: [llm, memory, none]
+          description: "`llm` (an LLM failure falls back to an empty plan, still `llm`), `memory` (a remembered layout), `none` (a skip decided without a plan)."
+        samples:
+          type: object
+          properties:
+            head:
+              type: array
+              description: The first rows, header row included.
+              items: { type: array, items: { type: string } }
+            rows:
+              type: array
+              description: Whole rows sampled across the sheet.
+              items:
+                type: object
+                properties:
+                  row_number: { type: integer }
+                  values: { type: array, items: { type: string } }
+        column_stats:
+          type: object
+          properties:
+            fill: { type: array, items: { type: integer }, description: "Non-empty count per column." }
+            pruned: { type: array, items: { type: string }, description: "Headers of the hidden all-empty columns." }
+        total_rows: { type: integer }
+        preview:
+          type: array
+          description: The samples run through the current plan (one entry per sample row).
+          items:
+            type: array
+            items: { $ref: "#/components/schemas/PreviewCell" }
+
+    # ----------------------------------------------------------- matches
+    MatchEntity:
+      type: string
+      enum: [client, candidate, account_manager]
+    MatchDecision:
+      type: string
+      enum: [pending, link, create, merge]
+    MatchSuggestion:
+      type: object
+      required: [id, name, score]
+      properties:
+        id:
+          type: [string, "null"]
+          format: uuid
+          description: An existing entity; `null` for a match of this same file.
+        name: { type: string }
+        score: { type: number, minimum: 0, maximum: 1, description: "Trigram similarity." }
+        in_file_match_id:
+          type: string
+          format: uuid
+          description: The other match (merge target) for an in-file suggestion.
+    Match:
+      type: object
+      required: [id, entity, source_key, source_display, variants, row_count, suggestions, decision, matched_id, merged_into, attributes, decided_at]
+      properties:
+        id: { type: string, format: uuid }
+        entity: { $ref: "#/components/schemas/MatchEntity" }
+        source_key: { type: string, description: "The normalized key (person names are order-insensitive)." }
+        source_display: { type: string, description: "The most frequent spelling." }
+        variants: { type: array, items: { type: string }, description: "Every spelling in the file." }
+        row_count: { type: integer }
+        suggestions: { type: array, maxItems: 5, items: { $ref: "#/components/schemas/MatchSuggestion" } }
+        decision:
+          $ref: "#/components/schemas/MatchDecision"
+        matched_id: { type: [string, "null"], format: uuid }
+        merged_into: { type: [string, "null"], format: uuid }
+        attributes: { $ref: "#/components/schemas/MatchAttributes" }
+        decided_at: { type: [string, "null"], format: date-time }
+    MatchAttributes:
+      type: object
+      description: |
+        Values the file carries for the entity (filled by resolve and the
+        diff) plus what the user set. Client: `fee_percentage` (string),
+        `name`, `courtesy_emails` (string[]), `requires_po`; candidate:
+        `first_name`, `last_name`, `birth_date`, `nationality`, `role`;
+        account manager: `name`, `email`.
+      additionalProperties: true
+    MatchDecisionInput:
+      type: object
+      required: [match_id, decision]
+      additionalProperties: false
+      properties:
+        match_id: { type: string, format: uuid }
+        decision: { type: string, enum: [link, create, merge] }
+        matched_id: { type: string, format: uuid, description: "Required for link." }
+        merged_into: { type: string, format: uuid, description: "Required for merge." }
+        attributes: { $ref: "#/components/schemas/MatchAttributes" }
+        confirm_leave_created:
+          type: boolean
+          description: Re-deciding a create whose entity a resumed commit already created needs this.
+    MatchList:
+      type: object
+      required: [items, total]
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/Match" } }
+        total: { type: integer }
+
+    # -------------------------------------------------------------- rows
+    RowStatus:
+      type: string
+      enum: [valid, needs_review, error, skipped]
+    RowIssue:
+      type: object
+      properties:
+        field: { type: string, description: "The plan target." }
+        code:
+          type: string
+          description: e.g. `unparseable`, `out_of_range`, `name_ambiguous`, `ral_missing`, `end_before_start`, `renewal_day_out_of_range`, `subscription_incomplete`.
+        message: { type: string }
+        raw: { type: string }
+    Row:
+      type: object
+      required: [import_sheet_id, sheet_index, sheet_name, row_number, status, data, extra, issues, placement_ready, subscription_ready]
+      properties:
+        import_sheet_id: { type: string, format: uuid }
+        sheet_index: { type: integer }
+        sheet_name: { type: string }
+        row_number: { type: integer, description: "1-based row in the sheet." }
+        status: { $ref: "#/components/schemas/RowStatus" }
+        data:
+          type: object
+          description: Parsed values keyed by target (dates ISO, decimals as strings).
+          additionalProperties: true
+        extra:
+          type: object
+          description: Unmapped values kept, keyed by header.
+          additionalProperties: true
+        issues: { type: array, items: { $ref: "#/components/schemas/RowIssue" } }
+        placement_ready: { type: boolean }
+        subscription_ready: { type: boolean }
+    RowList:
+      type: object
+      required: [items, total]
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/Row" } }
+        total: { type: integer }
+
+    # --------------------------------------------------------- conflicts
+    ConflictKind:
+      type: string
+      enum: [db_vs_file, within_file]
+    ConflictEntity:
+      type: string
+      enum: [client, placement, subscription, candidate, account_manager]
+    ConflictOption:
+      type: object
+      required: [value, rows]
+      properties:
+        value: { type: string }
+        rows:
+          type: array
+          description: Flat `[sheet_index, row_number, sheet_index, row_number, …]` pairs.
+          items: { type: integer }
+    Conflict:
+      type: object
+      required: [id, kind, entity, entity_id, record_seq, import_match_id, field, db_value, file_value, options, chosen_value, source_rows, decision, decided_at]
+      properties:
+        id: { type: string, format: uuid }
+        kind: { $ref: "#/components/schemas/ConflictKind" }
+        entity: { $ref: "#/components/schemas/ConflictEntity" }
+        entity_id: { type: [string, "null"], format: uuid, description: "The existing entity, when there is one." }
+        record_seq: { type: [integer, "null"], description: "Owner when the field belongs to a placement/subscription record." }
+        import_match_id: { type: [string, "null"], format: uuid, description: "Owner when the field belongs to a client/candidate/account manager." }
+        field:
+          type: string
+          examples: [placement.start_date, account_manager, client.name, candidate.name, candidate.role]
+        db_value: { type: [string, "null"], description: "db_vs_file only." }
+        file_value: { type: [string, "null"], description: "db_vs_file only." }
+        options:
+          description: within_file only.
+          oneOf:
+            - type: "null"
+            - type: array
+              items: { $ref: "#/components/schemas/ConflictOption" }
+        chosen_value: { type: [string, "null"], description: "within_file only; always pre-selected." }
+        source_rows:
+          type: array
+          description: Flat `[sheet_index, row_number, …]` pairs of the rows involved.
+          items: { type: integer }
+        decision:
+          description: db_vs_file only; pre-selected `take_file`.
+          oneOf:
+            - type: "null"
+            - type: string
+              enum: [take_file, keep_db]
+        decided_at: { type: [string, "null"], format: date-time }
+    ConflictDecisionInput:
+      type: object
+      required: [conflict_id]
+      additionalProperties: false
+      properties:
+        conflict_id: { type: string, format: uuid }
+        decision: { type: string, enum: [take_file, keep_db], description: "db_vs_file only." }
+        chosen_value: { type: string, description: "within_file only; one of the options' values." }
+    ConflictList:
+      type: object
+      required: [items, total, summary]
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/Conflict" } }
+        total: { type: integer }
+        summary:
+          type: object
+          required: [to_create, to_update, not_imported, already_invoiced, blocked]
+          properties:
+            to_create: { type: integer, description: "New records the commit will write." }
+            to_update: { type: integer, description: "Existing records it will update." }
+            not_imported: { type: integer, description: "Blocked records it will skip." }
+            already_invoiced: { type: integer }
+            blocked:
+              type: array
+              items:
+                type: object
+                properties:
+                  reason: { type: string }
+                  count: { type: integer }
+
+    # ---------------------------------------------------------- mappings
+    Mapping:
+      type: object
+      required: [id, headers, times_used, last_used_at, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        headers: { type: array, items: { type: string } }
+        times_used: { type: integer }
+        last_used_at: { type: [string, "null"], format: date-time }
+        created_at: { type: string, format: date-time }
+    MappingList:
+      type: object
+      required: [items, total]
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/Mapping" } }
+        total: { type: integer }
+
+    # ------------------------------------------------------------ events
+    NotificationKind:
+      type: string
+      enum: [review_ready, matches_ready, conflicts_ready, completed, failed,
+        commit_failed, duplicate_upload, gyver_stage]
+    Notification:
+      type: object
+      required: [id, kind, import_job_id, title, payload, read_at, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        kind: { $ref: "#/components/schemas/NotificationKind" }
+        import_job_id: { type: [string, "null"], format: uuid }
+        title: { type: string }
+        payload:
+          description: Per kind; a `StageEvent` for `gyver_stage`.
+          anyOf:
+            - $ref: "#/components/schemas/StageEvent"
+            - type: object
+              additionalProperties: true
+        read_at: { type: [string, "null"], format: date-time }
+        created_at: { type: string, format: date-time }
+    SSEData:
+      description: The JSON of an SSE event's `data:` line.
+      oneOf:
+        - $ref: "#/components/schemas/Notification"
+        - $ref: "#/components/schemas/ProgressEvent"
+    NotificationList:
+      type: object
+      required: [items, total]
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/Notification" } }
+        total: { type: integer }
+    StageEvent:
+      type: object
+      required: [import_job_id, stage, phase]
+      properties:
+        import_job_id: { type: string, format: uuid }
+        stage: { type: string, enum: [profile, split, chunk, resolve, diff, commit, pipeline] }
+        phase: { type: string, enum: [queued, started, completed, stopped] }
+    ProgressEvent:
+      type: object
+      required: [import_job_id, counters]
+      properties:
+        import_job_id: { type: string, format: uuid }
+        counters:
+          description: Chunk phase or commit phase counters.
+          oneOf:
+            - type: object
+              properties:
+                processed_rows: { type: integer }
+                valid_rows: { type: integer }
+                needs_review_rows: { type: integer }
+                error_rows: { type: integer }
+                done_chunks: { type: integer }
+                total_chunks: { type: integer }
+            - type: object
+              properties:
+                committed_records: { type: integer }
+                total_records: { type: integer }

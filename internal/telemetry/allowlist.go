@@ -12,6 +12,9 @@ import (
 // process. Everything else (row data, names, amounts, ...) is dropped by
 // BeforeSend. Only the explicit "$" keys in allowedDollar (and the prefixes in
 // allowedDollarPrefixes) pass through as well.
+//
+// These are read-only membership sets, populated at init and never mutated:
+// a map is the idiomatic O(1) membership test and concurrent readers are safe.
 var AllowedProps = map[string]struct{}{
 	"import_job_id": {}, "file_size": {}, "file_ext": {}, "sheet_count": {},
 	"rows": {}, "columns_kept": {}, "columns_pruned": {}, "plan_source": {},
@@ -21,6 +24,8 @@ var AllowedProps = map[string]struct{}{
 	"job_kind": {}, "attempt": {},
 	// pipeline funnels and job-report counters
 	"stage": {}, "sheets": {}, "duplicate_of": {}, "committed": {}, "dropped": {},
+	// the diff result counters (import_diffed) and its scope
+	"within_file": {}, "db_vs_file": {}, "blocked": {}, "scope": {}, "stale_matches": {},
 	// LLM call metadata that is not content.
 	"retries": {}, "schema_valid": {},
 	// default event properties

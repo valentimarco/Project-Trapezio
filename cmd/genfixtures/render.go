@@ -11,7 +11,7 @@ import (
 	"github.com/brianvoe/gofakeit/v7"
 	"github.com/xuri/excelize/v2"
 
-	"gyver/internal/importer/plan"
+	"gyver/internal/pipeline/plan"
 )
 
 type ExpSheet struct {

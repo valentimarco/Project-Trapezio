@@ -51,6 +51,28 @@ func TestAllowList_PipelineProperties(t *testing.T) {
 	}
 }
 
+// TestAllowList_DiffAndFailureProperties: the import_diffed counters, the
+// scope of the run and the import_failed stage key all pass.
+func TestAllowList_DiffAndFailureProperties(t *testing.T) {
+	in := posthog.Capture{Event: "import_diffed", Properties: posthog.NewProperties().
+		Set("scope", "stale").Set("records", 9).Set("within_file", 4).
+		Set("db_vs_file", 2).Set("blocked", 1).Set("stale", 3).Set("stale_matches", 2).
+		Set("duration_ms", 120)}
+	out := beforeSend(in).(posthog.Capture)
+	for _, k := range []string{"scope", "records", "within_file", "db_vs_file",
+		"blocked", "stale", "stale_matches", "duration_ms"} {
+		if _, ok := out.Properties[k]; !ok {
+			t.Errorf("%s dropped", k)
+		}
+	}
+	in = posthog.Capture{Event: "import_failed", Properties: posthog.NewProperties().
+		Set("stage", "chunk").Set("import_job_id", "x")}
+	out = beforeSend(in).(posthog.Capture)
+	if _, ok := out.Properties["stage"]; !ok {
+		t.Error("stage dropped on import_failed")
+	}
+}
+
 func TestCaptureAI_ContentSwitch(t *testing.T) {
 	g := AIGeneration{Model: "m", Input: "in", Output: "out"}
 	off := buildAIMessage("d", g, false)

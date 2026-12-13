@@ -4,6 +4,7 @@ package http
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -13,7 +14,9 @@ import (
 	"gyver/internal/db"
 	"gyver/internal/events"
 	"gyver/internal/http/handlers"
+	"gyver/internal/pipeline"
 	"gyver/internal/telemetry"
+	"gyver/internal/upload"
 
 	"github.com/labstack/echo/v5"
 	"github.com/labstack/echo/v5/middleware"
@@ -28,6 +31,9 @@ type Deps struct {
 	// Hub and DB are optional; event routes are registered only when both are set.
 	Hub *events.Hub
 	DB  *db.DB
+	// Importer is optional; when it has a DB and a Store the tus upload
+	// routes are mounted under /uploads.
+	Importer *pipeline.Deps
 }
 
 type errorBody struct {
@@ -38,6 +44,25 @@ type errorPayload struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`
 	Details any    `json:"details,omitempty"`
+}
+
+// logLevelFor picks the request log's level: the frontend polls the import
+// detail and the SSE/notifications endpoints several times a second, so
+// those GETs are Debug noise; everything else is Info, and a 5xx stays
+// Error on any path (the status branch wins).
+func logLevelFor(method, path string, status int) slog.Level {
+	if status >= 500 {
+		return slog.LevelError
+	}
+	if method == http.MethodGet {
+		if path == "/events" || path == "/notifications" {
+			return slog.LevelDebug
+		}
+		if strings.HasPrefix(path, "/imports/") || strings.HasPrefix(path, "/events/jobs/") {
+			return slog.LevelDebug
+		}
+	}
+	return slog.LevelInfo
 }
 
 // NewServer builds the Echo instance with middleware, error handler and routes.
@@ -64,7 +89,7 @@ func NewServer(d Deps) *echo.Echo {
 		LogMethod: true, LogURIPath: true, LogStatus: true, LogLatency: true, LogRequestID: true,
 		HandleError: true,
 		LogValuesFunc: func(c *echo.Context, v middleware.RequestLoggerValues) error {
-			slog.Info("request",
+			slog.Log(c.Request().Context(), logLevelFor(v.Method, v.URIPath, v.Status), "request",
 				"method", v.Method, "path", v.URIPath, "status", v.Status,
 				"latency", v.Latency, "request_id", v.RequestID)
 			return nil
@@ -85,6 +110,16 @@ func NewServer(d Deps) *echo.Echo {
 	}
 	if d.DB != nil {
 		handlers.Register(e, d.DB)
+	}
+	if d.Importer != nil && d.Importer.DB != nil && d.Importer.River != nil {
+		handlers.RegisterImports(e, d.Importer.DB, d.Importer.River, d.Importer.Tel, d.Importer.Store)
+	}
+	if d.Importer != nil && d.Importer.DB != nil && d.Importer.Store != nil {
+		if err := upload.Mount(e, *d.Importer); err != nil {
+			// Route registration happens at startup only; echo itself panics
+			// on bad routes, so a failed mount is fatal the same way.
+			panic(fmt.Sprintf("http: mount tus uploads: %v", err))
+		}
 	}
 	return e
 }

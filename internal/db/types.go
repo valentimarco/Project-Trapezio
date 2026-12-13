@@ -27,6 +27,12 @@ func (j *JSONB[T]) Scan(src any) error {
 	return fmt.Errorf("db: JSONB cannot scan %T", src)
 }
 
+// MarshalJSON renders the value itself, so a JSONB field in an API response
+// is the column's JSON, not a {"V": …} wrapper.
+func (j JSONB[T]) MarshalJSON() ([]byte, error) {
+	return json.Marshal(j.V)
+}
+
 // Value implements driver.Valuer.
 func (j JSONB[T]) Value() (driver.Value, error) {
 	b, err := json.Marshal(j.V)
