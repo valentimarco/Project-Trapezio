@@ -94,6 +94,13 @@ export function createAttributeFields(entity: MatchEntity): {
   return fields
 }
 
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
+
+/** Basic `local@domain.tld` shape — the one email check shared by forms. */
+export function isValidEmail(text: string): boolean {
+  return EMAIL_PATTERN.test(text)
+}
+
 function isBlank(value: unknown): boolean {
   if (value === undefined || value === null) return true
   if (typeof value === 'string') return value.trim() === ''
@@ -142,7 +149,7 @@ export function normalizeAttribute(
     }
     case 'email': {
       const text = typeof raw === 'string' ? raw.trim() : ''
-      return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(text) ? { value: text } : { error: 'Enter a valid email' }
+      return isValidEmail(text) ? { value: text } : { error: 'Enter a valid email' }
     }
     case 'tags': {
       const items = Array.isArray(raw)
