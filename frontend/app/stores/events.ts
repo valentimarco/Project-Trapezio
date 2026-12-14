@@ -157,7 +157,12 @@ export const useEventsStore = defineStore('events', () => {
       if (e.data.kind === 'clients_created') recordClientsCreated(e.data)
     }
 
-    const actions = replay ? routeEvent(e).filter(a => !('toast' in a)) : routeEvent(e)
+    const routed = routeEvent(e)
+    // Replay/history is hydration of state the page already loaded: no
+    // toasts and no invalidations. Patch actions still apply.
+    const actions = replay
+      ? routed.filter(a => !('toast' in a) && !('invalidate' in a))
+      : routed
     for (const fn of eventListeners) fn(e, replay)
     for (const fn of actionListeners) fn(actions, e, replay)
     return actions

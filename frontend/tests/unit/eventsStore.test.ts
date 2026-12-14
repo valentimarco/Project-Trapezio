@@ -90,7 +90,7 @@ describe('useEventsStore', () => {
   it('ingest suppresses toasts for replayed ids', () => {
     const s = useEventsStore(); s.lastSeenId = '0193f000-0000-7000-8000-000000000005'
     const old = s.ingest(n('failed', {}, 'I', 'x', '0193f000-0000-7000-8000-000000000004'))
-    expect(old.some(a => 'toast' in a)).toBe(false); expect(old.some(a => 'invalidate' in a)).toBe(true)
+    expect(old.some(a => 'toast' in a)).toBe(false); expect(old.some(a => 'invalidate' in a)).toBe(false)
     const fresh = s.ingest(n('failed', {}, 'I', 'x', '0193f000-0000-7000-8000-000000000006'))
     expect(fresh.some(a => 'toast' in a)).toBe(true); expect(s.lastSeenId).toBe('0193f000-0000-7000-8000-000000000006')
   })
@@ -191,10 +191,10 @@ describe('useEventsStore', () => {
     expect(s.lastSeenId).toBe('0193f000-0000-7000-8000-000000000009')
     expect(localStorage.getItem('gyver.lastEventId')).toBe('0193f000-0000-7000-8000-000000000009')
     // What the server no longer replays would have toasted; an older frame
-    // still arriving is hydration: invalidations, no toast.
+    // still arriving is hydration: no toast and no invalidation.
     src.emit('notification', { data: JSON.stringify(n('failed', {}, 'I', 'x', '0193f000-0000-7000-8000-000000000008').data), lastEventId: '0193f000-0000-7000-8000-000000000008' })
     expect(seen[0]?.some(a => 'toast' in a)).toBe(false)
-    expect(seen[0]?.some(a => 'invalidate' in a)).toBe(true)
+    expect(seen[0]?.some(a => 'invalidate' in a)).toBe(false)
   })
   it('an empty inbox connects without the parameter', async () => {
     const urls: string[] = []
@@ -236,7 +236,7 @@ describe('useEventsStore', () => {
     src.emit('changed', { data: JSON.stringify({ resource: 'clients' }) })
     expect(seen[2]).toEqual([{ invalidate: ['clients'] }])
   })
-  it('a replayed stream frame keeps invalidations, drops toasts', () => {
+  it('a replayed stream frame drops toasts and invalidations', () => {
     const s = useEventsStore(); s.lastSeenId = '0193f000-0000-7000-8000-000000000009'
     const src = fakeEventSource()
     const seen: EventAction[][] = []
@@ -244,7 +244,7 @@ describe('useEventsStore', () => {
     s.connect(() => src)
     src.emit('notification', { data: JSON.stringify(n('failed', {}, 'I', 'x', '0193f000-0000-7000-8000-000000000004').data), lastEventId: '0193f000-0000-7000-8000-000000000004' })
     expect(seen[0]?.some(a => 'toast' in a)).toBe(false)
-    expect(seen[0]?.some(a => 'invalidate' in a)).toBe(true)
+    expect(seen[0]?.some(a => 'invalidate' in a)).toBe(false)
   })
   it('a malformed frame is ignored without crashing the stream', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})

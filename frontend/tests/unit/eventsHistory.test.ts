@@ -45,7 +45,7 @@ describe('useEventsStore history ingest', () => {
     localStorage.clear()
   })
 
-  it('drops toasts but keeps invalidations, and leaves the cursor untouched', () => {
+  it('drops toasts and invalidations, and leaves the cursor untouched', () => {
     const s = useEventsStore()
     const seen: boolean[] = []
     s.onEvent((_e, replay) => { seen.push(replay) })
@@ -53,7 +53,7 @@ describe('useEventsStore history ingest', () => {
     const actions = s.ingest(n('failed', {}, 'I', '0193f000-0000-7000-8000-000000000010'), { history: true })
 
     expect(actions.some(a => 'toast' in a)).toBe(false)
-    expect(actions.some(a => 'invalidate' in a)).toBe(true)
+    expect(actions.some(a => 'invalidate' in a)).toBe(false)
     expect(seen).toEqual([true])
     expect(s.lastSeenId).toBeNull()
     expect(localStorage.getItem('gyver.lastEventId')).toBeNull()
