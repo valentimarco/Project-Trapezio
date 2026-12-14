@@ -1,24 +1,39 @@
 <script setup lang="ts">
 import { useQuery, useQueryCache, type EntryKey } from '@pinia/colada'
 import type { TabsItem } from '@nuxt/ui'
-import type { Match, MatchDecision, MatchEntity } from '~/types'
+import type { Match, MatchEntity } from '~/types'
 import { useActionError } from '~/composables/useActionError'
 import { useMatchDecisions } from '~/composables/useMatchDecisions'
 import { ApiError } from '~/utils/apiError'
-import type { MatchChoice } from '~/utils/matches'
+import { clearImportMatchDrafts } from '~/utils/matchDraft'
+import {
+  normalizeMatchStage,
+  pendingFirst,
+  type MatchChoice,
+  type MatchStage,
+} from '~/utils/matches'
 import { qk } from '~/utils/queryKeys'
 
 /**
- * Review 2 (wireframe *Review 2*): Matches and Rows.
+ * Review 2 (wireframe *Review 2*): the client-side split of the single
+ * server status `awaiting_matches` into two sequential screens, kept in
+ * `?stage=missing|matches` (default `missing` unless no row needs review):
  *
- * Matches are filtered by entity and decision (`decision` defaults to
- * `pending`), paged at 50 and counted per entity with three tiny
- * `decision=pending&limit=1` queries. Every action is one `PUT` with one
- * decision; the card owns its form and search, this shell owns the network,
- * the pending card, the inline 422 and the refetch.
+ * - "Review: Missing items": `RowsTable`, the rows needing review or with
+ *   errors, with the count of rows needing review and the Next button.
+ * - "Review: Matches items": every match of the active entity regardless of
+ *   decision (pending rows first on the page), paged at 50, with three tiny
+ *   `decision=pending&limit=1` count queries for the entity tabs and the
+ *   pending footer. Every action is one `PUT` with one decision; the card
+ *   owns its form, search and draft, this shell owns the network, the pending
+ *   card, the inline 422 and the refetch.
  *
- * Rows live in `RowsTable`. The footer starts the diff; its 422 message list
- * (pending matches, missing attributes) is the server's, shown above it.
+ * The merge picker fetches every match of the entity (`limit` 200 per page)
+ * so names and merge targets are not limited to the visible page. Start diff
+ * clears the import's match drafts once the server accepts the diff, and
+ * leaving the review (unmount) drops any remaining drafts of the import; the
+ * diff's 422 message list (pending matches, missing attributes) is the
+ * server's, shown above the action row.
  */
 
 const props = defineProps<{
@@ -30,6 +45,10 @@ interface MatchPage {
   total: number
 }
 
+interface RowCountPage {
+  total: number
+}
+
 interface CardError {
   message?: string
   list: string[]
@@ -37,6 +56,7 @@ interface CardError {
 }
 
 const PAGE_SIZE = 50
+const PICKER_PAGE_SIZE = 200
 
 const ENTITIES: { value: MatchEntity; label: string }[] = [
   { value: 'client', label: 'Clients' },
@@ -48,10 +68,35 @@ const { api, unwrap } = useApi()
 const queryCache = useQueryCache()
 const toast = useToast()
 const onActionError = useActionError(() => props.importId)
+const route = useRoute()
+const router = useRouter()
+
+// -- Sub-stage: missing items then matches, mirrored in ?stage= ----------
+const rowsNeedingReviewQuery = useQuery<RowCountPage, ApiError>({
+  key: () => [...qk.imports.rows(props.importId), 'count', 'needs_review'],
+  query: () => unwrap(api.GET('/imports/{id}/rows', {
+    params: {
+      path: { id: props.importId },
+      query: { status: 'needs_review', limit: 1, offset: 0 },
+    },
+  })),
+})
+
+const rowsNeedingReview = computed<number | null>(() =>
+  rowsNeedingReviewQuery.data.value?.total ?? null,
+)
+
+const stage = computed<MatchStage>(() =>
+  normalizeMatchStage(route.query.stage, rowsNeedingReview.value),
+)
+
+function setStage(next: MatchStage): void {
+  if (stage.value === next && route.query.stage === next) return
+  void router.replace({ query: { ...route.query, stage: next } })
+}
 
 // -- Matches list --------------------------------------------------------
 const activeEntity = ref('client')
-const activeDecision = ref('pending')
 const page = ref(1)
 
 const entity = computed({
@@ -59,31 +104,25 @@ const entity = computed({
   set: (value: string | number) => { activeEntity.value = String(value) },
 })
 
-const decision = computed({
-  get: () => activeDecision.value,
-  set: (value: string | number) => { activeDecision.value = String(value) },
-})
-
-watch([entity, decision], () => {
+watch(entity, () => {
   page.value = 1
 })
 
 const { data: matchesData, error: matchesError, isPending: matchesPending } = useQuery<MatchPage, ApiError>({
-  key: () => [...qk.imports.matches(props.importId), entity.value, decision.value, page.value],
+  key: () => [...qk.imports.matches(props.importId), entity.value, page.value],
   query: () => {
-    const query: { entity: MatchEntity; decision?: MatchDecision; limit: number; offset: number } = {
+    const query: { entity: MatchEntity; limit: number; offset: number } = {
       entity: entity.value as MatchEntity,
       limit: PAGE_SIZE,
       offset: (page.value - 1) * PAGE_SIZE,
     }
-    if (decision.value !== 'all') query.decision = decision.value as MatchDecision
     return unwrap(api.GET('/imports/{id}/matches', {
       params: { path: { id: props.importId }, query },
     }))
   },
 })
 
-const matches = computed(() => matchesData.value?.items ?? [])
+const matches = computed(() => pendingFirst(matchesData.value?.items ?? []))
 const matchesTotal = computed(() => matchesData.value?.total ?? 0)
 
 // -- Counts per entity (pending only) ------------------------------------
@@ -126,23 +165,31 @@ const entityTabs = computed<TabsItem[]>(() => ENTITIES.map((item) => {
   }
 }))
 
-const decisionItems = [
-  { label: 'pending', value: 'pending' },
-  { label: 'link', value: 'link' },
-  { label: 'create', value: 'create' },
-  { label: 'merge', value: 'merge' },
-  { label: 'all', value: 'all' },
-]
+// -- Merge picker names --------------------------------------------------
+async function fetchAllEntityMatches(target: MatchEntity): Promise<Match[]> {
+  const items: Match[] = []
+  let offset = 0
+  for (let guard = 0; guard < 50; guard++) {
+    const result = await unwrap(api.GET('/imports/{id}/matches', {
+      params: {
+        path: { id: props.importId },
+        query: { entity: target, limit: PICKER_PAGE_SIZE, offset },
+      },
+    }))
+    const batch = result.items ?? []
+    items.push(...batch)
+    offset += batch.length
+    if (batch.length === 0 || offset >= (result.total ?? 0)) break
+  }
+  return items
+}
 
-// -- Merge picker and suggestion names -----------------------------------
 const { data: pickerData } = useQuery<MatchPage, ApiError>({
   key: () => [...qk.imports.matches(props.importId), 'picker', entity.value],
-  query: () => unwrap(api.GET('/imports/{id}/matches', {
-    params: {
-      path: { id: props.importId },
-      query: { entity: entity.value as MatchEntity, limit: 50, offset: 0 },
-    },
-  })),
+  query: async () => {
+    const items = await fetchAllEntityMatches(entity.value as MatchEntity)
+    return { items, total: items.length }
+  },
 })
 
 const mergeOptions = computed(() => pickerData.value?.items ?? [])
@@ -150,12 +197,6 @@ const mergeOptions = computed(() => pickerData.value?.items ?? [])
 function matchName(id: string): string | undefined {
   return [...matches.value, ...mergeOptions.value].find(match => match.id === id)?.source_display
 }
-
-const emptyDescription = computed(() =>
-  decision.value === 'pending'
-    ? 'No pending matches for this entity.'
-    : 'No match matches this filter.',
-)
 
 // -- Decisions -----------------------------------------------------------
 const matchErrors = reactive<Record<string, CardError>>({})
@@ -185,24 +226,13 @@ function retryMatches(): void {
   queryCache.invalidateQueries({ key: qk.imports.matches(props.importId) as EntryKey })
 }
 
-// -- Review tabs and the diff --------------------------------------------
-const activeReviewTab = ref('matches')
-const reviewTab = computed({
-  get: () => activeReviewTab.value,
-  set: (value: string | number) => { activeReviewTab.value = String(value) },
+// Leaving the review (the import moved on to diff) drops its drafts. The
+// parent `unmounted` hook runs after the cards flushed their pending writes.
+onUnmounted(() => {
+  clearImportMatchDrafts(props.importId)
 })
 
-const reviewTabs = computed<TabsItem[]>(() => [
-  {
-    label: 'Matches',
-    value: 'matches',
-    badge: pendingTotal.value
-      ? { color: 'warning' as const, variant: 'subtle' as const, label: String(pendingTotal.value) }
-      : undefined,
-  },
-  { label: 'Rows', value: 'rows' },
-])
-
+// -- The diff ------------------------------------------------------------
 const diffPending = ref(false)
 const diffErrors = ref<string[]>([])
 
@@ -213,6 +243,7 @@ async function startDiff(): Promise<void> {
 
   try {
     await unwrap(api.POST('/imports/{id}/diff', { params: { path: { id: props.importId } } }))
+    clearImportMatchDrafts(props.importId)
     toast.add({ title: 'Diff started', color: 'success' })
     queryCache.invalidateQueries({ key: qk.imports.one(props.importId) as EntryKey })
   } catch (e) {
@@ -226,13 +257,76 @@ async function startDiff(): Promise<void> {
 
 <template>
   <div class="space-y-4">
-    <UTabs v-model="reviewTab" :items="reviewTabs" :content="false" />
-
-    <template v-if="reviewTab === 'matches'">
+    <template v-if="stage === 'missing'">
       <div class="flex flex-wrap items-center gap-3">
-        <UTabs v-model="entity" :items="entityTabs" variant="link" :content="false" />
-        <UToggleGroup v-model="decision" :items="decisionItems" />
+        <div class="min-w-0 flex-1">
+          <div class="flex flex-wrap items-center gap-2">
+            <h1 class="text-xl font-semibold">
+              Review: Missing items
+            </h1>
+            <UBadge
+              :color="(rowsNeedingReview ?? 0) > 0 ? 'warning' : 'neutral'"
+              variant="subtle"
+              :label="String(rowsNeedingReview ?? 0)"
+            />
+          </div>
+          <p class="text-muted text-sm">
+            Rows that need review or have errors. Fix or skip them before reviewing matches.
+          </p>
+        </div>
+        <UButton
+          label="Next: review matches"
+          @click="setStage('matches')"
+        />
       </div>
+
+      <RowsTable :import-id="importId" />
+    </template>
+
+    <template v-else>
+      <UAlert
+        v-if="diffErrors.length"
+        color="error"
+        icon="i-lucide-circle-alert"
+        title="The diff cannot start yet"
+      >
+        <template #description>
+          <ul class="list-disc space-y-1 pl-4">
+            <li v-for="message in diffErrors" :key="message">
+              {{ message }}
+            </li>
+          </ul>
+        </template>
+      </UAlert>
+
+      <div class="flex flex-wrap items-center gap-3">
+        <div class="min-w-0 flex-1">
+          <h1 class="text-xl font-semibold">
+            Review: Matches items
+          </h1>
+          <p class="text-muted text-sm">
+            Decide each suggested link, new entity or merge, then start the diff.
+          </p>
+        </div>
+        <div class="ms-auto flex flex-wrap items-center gap-2">
+          <span v-if="pendingTotal > 0" class="text-muted text-sm">
+            {{ pendingTotal }} {{ pendingTotal === 1 ? 'match' : 'matches' }} still pending
+          </span>
+          <UButton
+            color="neutral"
+            variant="outline"
+            label="Back to missing items"
+            @click="setStage('missing')"
+          />
+          <UButton
+            label="Start diff"
+            :loading="diffPending"
+            @click="startDiff()"
+          />
+        </div>
+      </div>
+
+      <UTabs v-model="entity" :items="entityTabs" variant="link" :content="false" />
 
       <template v-if="matchesPending && !matchesData">
         <USkeleton class="h-32 w-full" />
@@ -262,7 +356,7 @@ async function startDiff(): Promise<void> {
         v-else-if="!matches.length"
         icon="i-lucide-users"
         title="No matches"
-        :description="emptyDescription"
+        description="No matches for this entity."
       />
 
       <template v-else>
@@ -289,36 +383,5 @@ async function startDiff(): Promise<void> {
         />
       </template>
     </template>
-
-    <RowsTable v-else :import-id="importId" />
-
-    <UAlert
-      v-if="diffErrors.length"
-      color="error"
-      icon="i-lucide-circle-alert"
-      title="The diff cannot start yet"
-    >
-      <template #description>
-        <ul class="list-disc space-y-1 pl-4">
-          <li v-for="message in diffErrors" :key="message">
-            {{ message }}
-          </li>
-        </ul>
-      </template>
-    </UAlert>
-
-    <USeparator />
-
-    <div class="flex flex-wrap items-center gap-3">
-      <span v-if="pendingTotal > 0" class="text-muted text-sm">
-        {{ pendingTotal }} {{ pendingTotal === 1 ? 'match' : 'matches' }} still pending
-      </span>
-      <UButton
-        class="ms-auto"
-        label="Start diff"
-        :loading="diffPending"
-        @click="startDiff()"
-      />
-    </div>
   </div>
 </template>

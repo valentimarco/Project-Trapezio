@@ -8,6 +8,8 @@ import {
   mergeRowFormValues,
   missingRequired,
   normalizeAttribute,
+  normalizeMatchStage,
+  pendingFirst,
   requiredCreateAttributes,
   rowPatch,
   suggestionLabel,
@@ -372,5 +374,48 @@ describe('decisionTargetLabel', () => {
 
   it('a link without a matched id has no target', () => {
     expect(decisionTargetLabel(m('M1', { decision: 'link', matched_id: null }), ctx())).toBeUndefined()
+  })
+})
+
+
+describe('pendingFirst', () => {
+  it('keeps pending matches before decided ones, stable inside each group', () => {
+    const list = [
+      m('A', { decision: 'link' }),
+      m('B', { decision: 'pending' }),
+      m('C', { decision: 'merge' }),
+      m('D', { decision: 'pending' }),
+      m('E', { decision: 'create' }),
+    ]
+    const sorted = pendingFirst(list)
+    expect(sorted.map(item => item.id)).toEqual(['B', 'D', 'A', 'C', 'E'])
+    expect(sorted).not.toBe(list)
+    expect(list.map(item => item.id)).toEqual(['A', 'B', 'C', 'D', 'E'])
+  })
+
+  it('is a no-op on an empty list', () => {
+    expect(pendingFirst([])).toEqual([])
+  })
+})
+
+describe('normalizeMatchStage', () => {
+  it('accepts the two valid stage values', () => {
+    expect(normalizeMatchStage('missing', 3)).toBe('missing')
+    expect(normalizeMatchStage('matches', 3)).toBe('matches')
+    expect(normalizeMatchStage('missing', 0)).toBe('missing')
+    expect(normalizeMatchStage('matches', 0)).toBe('matches')
+  })
+
+  it('defaults to missing when there are rows to review', () => {
+    expect(normalizeMatchStage(undefined, 2)).toBe('missing')
+    expect(normalizeMatchStage('', 2)).toBe('missing')
+    expect(normalizeMatchStage('bogus', 2)).toBe('missing')
+    expect(normalizeMatchStage(['matches'], 2)).toBe('missing')
+    expect(normalizeMatchStage(undefined, null)).toBe('missing')
+  })
+
+  it('defaults to matches when no row needs review', () => {
+    expect(normalizeMatchStage(undefined, 0)).toBe('matches')
+    expect(normalizeMatchStage('bogus', 0)).toBe('matches')
   })
 })

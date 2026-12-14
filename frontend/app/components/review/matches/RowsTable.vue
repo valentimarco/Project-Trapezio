@@ -8,9 +8,9 @@ import { qk } from '~/utils/queryKeys'
 import { rowPatch } from '~/utils/matches'
 
 /**
- * Review 2's Rows tab (wireframe *Review 2*: "Rows tab · UTable (expandable
- * rows)"): the rows needing review or with errors, 50 per page, each
- * expandable into its fix form.
+ * Review 2's missing-items stage (wireframe *Review 2*: "Rows tab · UTable
+ * (expandable rows)"): the rows needing review or with errors, 50 per page,
+ * each expandable into its fix form.
  *
  * Save and Skip PATCH the row and then refetch rows, matches and the import:
  * a name change can re-key a match and every counter moves. The PATCH returns

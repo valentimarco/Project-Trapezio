@@ -2,6 +2,13 @@
 import { useQuery } from '@pinia/colada'
 import type { Match, MatchSuggestion } from '~/types'
 import { useEntitySearch } from '~/composables/useEntitySearch'
+import { useMatchDraft } from '~/composables/useMatchDraft'
+import {
+  MATCH_DRAFT_VERSION,
+  type MatchDraft,
+  type MatchDraftTarget,
+  type MatchDraftValue,
+} from '~/utils/matchDraft'
 import { decisionTargetLabel, suggestionLabel, type MatchChoice } from '~/utils/matches'
 
 /**
@@ -13,6 +20,10 @@ import { decisionTargetLabel, suggestionLabel, type MatchChoice } from '~/utils/
  * / account manager; Create opens the attribute form; Merge takes an in-file
  * suggestion or another match of the same entity. Every action emits one
  * decision, and the card only displays the parent's pending state and error.
+ *
+ * Selections and create-form values are saved to the match's localStorage
+ * draft as they change (typing debounced) and restored on mount; a saved
+ * decision clears the draft because the server now holds it.
  */
 
 export interface MatchCardError {
@@ -51,10 +62,16 @@ const ENTITY_LABEL: Record<string, string> = {
 const { api, unwrap } = useApi()
 const confirm = useConfirm()
 
-const creating = ref(false)
+const savedDraft = useMatchDraft(props.importId, props.match.id)
+const restored = savedDraft.draft.value
+
+const creating = ref(restored?.create?.open ?? false)
+const createValues = ref<Record<string, MatchDraftValue> | undefined>(
+  restored?.create?.values ? { ...restored.create.values } : undefined,
+)
 
 // -- Suggestions ---------------------------------------------------------
-const selectedSuggestion = ref('')
+const selectedSuggestion = ref(restored?.suggestion ?? '')
 
 function suggestionKey(s: MatchSuggestion): string {
   return s.id ? `existing:${s.id}` : `file:${s.in_file_match_id ?? s.name}`
@@ -70,7 +87,7 @@ const linkFromSuggestion = computed(() => chosen.value?.id ?? undefined)
 const mergeFromSuggestion = computed(() => chosen.value?.in_file_match_id ?? undefined)
 
 // -- Link search ---------------------------------------------------------
-const linkId = ref<string | undefined>()
+const linkPick = ref<MatchDraftTarget | undefined>(restored?.link ? { ...restored.link } : undefined)
 const linkSearch = ref('')
 
 async function fetchEntityItems(term: string): Promise<{ label: string; value: string }[]> {
@@ -90,10 +107,11 @@ async function fetchEntityItems(term: string): Promise<{ label: string; value: s
 }
 
 const {
-  items: linkItems,
+  items: searchItems,
   error: linkError,
   loading: linkLoading,
   onSearch: searchEntities,
+  runNow: searchEntitiesNow,
   dispose: disposeSearch,
 } = useEntitySearch({
   search: fetchEntityItems,
@@ -105,35 +123,129 @@ watch(linkSearch, term => searchEntities(term))
 
 onBeforeUnmount(disposeSearch)
 
-/** A search starts only when the picker opens, never on card mount. */
+/**
+ * Opening the picker fetches the initial 20 immediately (an empty term lists
+ * the first entities) instead of waiting for the typing debounce; typing
+ * still goes through the debounced watch above.
+ */
 function onLinkOpen(open: boolean): void {
-  if (open) searchEntities(linkSearch.value)
+  if (open) void searchEntitiesNow(linkSearch.value)
 }
 
-const linkTargetId = computed(() => linkId.value ?? linkFromSuggestion.value)
+/** Search results plus the selected target so its label never goes blank. */
+const linkItems = computed(() => {
+  const pick = linkPick.value
+  if (!pick || searchItems.value.some(item => item.value === pick.id)) return searchItems.value
+  return [{ label: pick.label, value: pick.id }, ...searchItems.value]
+})
+
+const linkId = computed<string | undefined>({
+  get: () => linkPick.value?.id,
+  set: (value) => {
+    if (typeof value !== 'string' || value === '') {
+      linkPick.value = undefined
+      return
+    }
+    const found = linkItems.value.find(item => item.value === value)
+    linkPick.value = { id: value, label: found?.label ?? linkPick.value?.label ?? value }
+  },
+})
+
+const linkTargetId = computed(() => linkPick.value?.id ?? linkFromSuggestion.value)
 
 // -- Merge ---------------------------------------------------------------
-const mergeId = ref<string | undefined>()
-const mergeItems = computed(() => (props.mergeOptions ?? [])
-  .filter(match => match.id !== props.match.id && match.decision !== 'merge')
-  .map(match => ({ label: match.source_display, value: match.id })))
-const mergeTargetId = computed(() => mergeId.value ?? mergeFromSuggestion.value)
+const mergePick = ref<MatchDraftTarget | undefined>(restored?.merge ? { ...restored.merge } : undefined)
+const mergeItems = computed(() => {
+  const base = (props.mergeOptions ?? [])
+    // The API requires a merge target of the same entity that is not itself a
+    // merge; pending, link and create matches are all valid targets.
+    .filter(match => match.id !== props.match.id && match.decision !== 'merge')
+    .map(match => ({ label: match.source_display, value: match.id }))
+  const pick = mergePick.value
+  if (!pick || base.some(item => item.value === pick.id)) return base
+  return [{ label: pick.label, value: pick.id }, ...base]
+})
+const mergeId = computed<string | undefined>({
+  get: () => mergePick.value?.id,
+  set: (value) => {
+    if (typeof value !== 'string' || value === '') {
+      mergePick.value = undefined
+      return
+    }
+    const found = mergeItems.value.find(item => item.value === value)
+    mergePick.value = { id: value, label: found?.label ?? mergePick.value?.label ?? value }
+  },
+})
+const mergeTargetId = computed(() => mergePick.value?.id ?? mergeFromSuggestion.value)
 
 // One target at a time: a picked search result clears the suggestion and the
 // other picker, and a chosen suggestion clears both searches.
 watch(selectedSuggestion, (value) => {
   if (!value) return
-  linkId.value = undefined
-  mergeId.value = undefined
+  linkPick.value = undefined
+  mergePick.value = undefined
 })
 
-watch(linkId, (value) => {
+watch(linkPick, (value) => {
   if (value) selectedSuggestion.value = ''
 })
 
-watch(mergeId, (value) => {
+watch(mergePick, (value) => {
   if (value) selectedSuggestion.value = ''
 })
+
+// -- Persisted draft -----------------------------------------------------
+const CREATE_DEBOUNCE_MS = 300
+
+function cloneValues(values: Record<string, MatchDraftValue>): Record<string, MatchDraftValue> {
+  const out: Record<string, MatchDraftValue> = {}
+  for (const [key, value] of Object.entries(values)) {
+    out[key] = Array.isArray(value) ? [...value] : value
+  }
+  return out
+}
+
+function snapshotDraft(): MatchDraft | null {
+  const draft: MatchDraft = { version: MATCH_DRAFT_VERSION }
+  let hasValue = false
+  if (selectedSuggestion.value) {
+    draft.suggestion = selectedSuggestion.value
+    hasValue = true
+  }
+  if (linkPick.value) {
+    draft.link = { ...linkPick.value }
+    hasValue = true
+  }
+  if (mergePick.value) {
+    draft.merge = { ...mergePick.value }
+    hasValue = true
+  }
+  if (creating.value || createValues.value) {
+    draft.create = { open: creating.value }
+    if (createValues.value) draft.create.values = cloneValues(createValues.value)
+    hasValue = true
+  }
+  return hasValue ? draft : null
+}
+
+function persistNow(): void {
+  const draft = snapshotDraft()
+  if (draft) savedDraft.save(draft)
+  else savedDraft.clear()
+}
+
+function persistLater(): void {
+  const draft = snapshotDraft()
+  if (draft) savedDraft.save(draft, CREATE_DEBOUNCE_MS)
+  else savedDraft.clear()
+}
+
+watch([selectedSuggestion, linkPick, mergePick, creating], persistNow, { flush: 'sync' })
+watch(createValues, persistLater, { flush: 'sync' })
+
+function onCreateValues(values: Record<string, MatchDraftValue>): void {
+  createValues.value = { ...values }
+}
 
 // -- Actions -------------------------------------------------------------
 const alreadyCreated = computed(() => props.match.decision === 'create' && !!props.match.matched_id)
@@ -153,7 +265,8 @@ async function choose(choice: MatchChoice): Promise<void> {
     if (!ok) return
     confirmLeaveCreated = true
   }
-  await requestDecision(choice, confirmLeaveCreated)
+  const result = await requestDecision(choice, confirmLeaveCreated)
+  if (result.ok) savedDraft.clear()
 }
 
 function link(): void {
@@ -173,7 +286,12 @@ function create(): void {
 /** The form closes only when the parent reports the create saved. */
 async function saveCreate(attributes: Record<string, unknown>): Promise<void> {
   const result = await requestDecision({ kind: 'create', attributes }, false)
-  if (result.ok) creating.value = false
+  if (result.ok) {
+    creating.value = false
+    // Setting `creating` writes once through the sync watcher; clear last so
+    // the saved decision leaves no draft behind.
+    savedDraft.clear()
+  }
 }
 
 const linkMatchedId = computed(() =>
@@ -305,8 +423,9 @@ const errorOpen = computed(() => !!props.error && (errorLines.value.length > 0 |
         <USeparator />
         <CreateAttributes
           :entity="match.entity"
-          :attributes="match.attributes"
+          :attributes="createValues ?? match.attributes"
           :loading="pending && pendingAction === 'create'"
+          @update:values="onCreateValues"
           @save="saveCreate"
           @cancel="creating = false"
         />

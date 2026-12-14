@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import type { MatchEntity } from '~/types'
+import type { MatchDraftValue } from '~/utils/matchDraft'
 import { createAttributeFields, normalizeAttribute } from '~/utils/matches'
 
 /**
@@ -8,7 +9,9 @@ import { createAttributeFields, normalizeAttribute } from '~/utils/matches'
  * required ones marked and validated, prefilled from the match's attributes.
  *
  * Nothing is sent from here: "Save as new" normalizes the fields and emits
- * the attributes, and the card sends the single `create` decision.
+ * the attributes, and the card sends the single `create` decision. Every
+ * field change also emits the current values so the card can persist the
+ * draft while the user types.
  */
 
 const props = defineProps<{
@@ -20,9 +23,10 @@ const props = defineProps<{
 const emit = defineEmits<{
   save: [attributes: Record<string, unknown>]
   cancel: []
+  'update:values': [values: Record<string, MatchDraftValue>]
 }>()
 
-type FieldValue = string | string[] | boolean
+type FieldValue = MatchDraftValue
 
 const fields = createAttributeFields(props.entity)
 
@@ -43,6 +47,19 @@ const values = reactive<Record<string, FieldValue>>(
   Object.fromEntries(fields.map(field => [field.key, initial(field)])),
 )
 const errors = reactive<Record<string, string>>({})
+
+function emitValues(): void {
+  const snapshot: Record<string, MatchDraftValue> = {}
+  for (const [key, value] of Object.entries(values)) {
+    snapshot[key] = Array.isArray(value) ? [...value] : value
+  }
+  emit('update:values', snapshot)
+}
+
+function setValue(key: string, value: FieldValue): void {
+  values[key] = value
+  emitValues()
+}
 
 function textValue(key: string): string {
   const value = values[key]
@@ -100,19 +117,19 @@ function submit(): void {
         :type="field.input === 'email' ? 'email' : 'text'"
         :placeholder="field.input === 'percent' ? '15,50' : field.input === 'date' ? 'YYYY-MM-DD' : undefined"
         class="w-full"
-        @update:model-value="value => values[field.key] = value"
+        @update:model-value="value => setValue(field.key, value)"
       />
       <UInputTags
         v-else-if="field.input === 'tags'"
         :model-value="tagValue(field.key)"
         placeholder="name@example.com"
         class="w-full"
-        @update:model-value="value => values[field.key] = value"
+        @update:model-value="value => setValue(field.key, value)"
       />
       <USwitch
         v-else-if="field.input === 'switch'"
         :model-value="boolValue(field.key)"
-        @update:model-value="value => values[field.key] = value"
+        @update:model-value="value => setValue(field.key, value)"
       />
     </UFormField>
 

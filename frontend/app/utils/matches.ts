@@ -5,13 +5,36 @@ import { normalizeDecimalInput } from '~/utils/format'
 /**
  * Review 2's pure model helpers: what one decision sends to
  * `PUT /imports/{id}/matches`, the create attribute form's fields and their
- * normalization, the missing-required check, the suggestion labels and the
- * row PATCH body.
+ * normalization, the missing-required check, the suggestion labels, the row
+ * PATCH body, the pending-first match order and the two review sub-stages.
  *
  * Percent stays a string: `normalizeAttribute` reuses `normalizeDecimalInput`
  * and compares the normalized text for the 0–100 range, so no value is ever
  * turned into a float here.
  */
+
+/** The client-side halves of Review 2 when the server status is `awaiting_matches`. */
+export type MatchStage = 'missing' | 'matches'
+
+/**
+ * The stage to show: an explicit valid `?stage=` wins; otherwise missing items
+ * come first, unless the rows query says no row needs review.
+ */
+export function normalizeMatchStage(value: unknown, rowsNeedingReview: number | null = null): MatchStage {
+  if (value === 'missing' || value === 'matches') return value
+  return rowsNeedingReview === 0 ? 'matches' : 'missing'
+}
+
+/**
+ * One page of matches with the pending ones first, preserving the server's
+ * order inside each group. Never mutates the input.
+ */
+export function pendingFirst(matches: Match[]): Match[] {
+  return [
+    ...matches.filter(match => match.decision === 'pending'),
+    ...matches.filter(match => match.decision !== 'pending'),
+  ]
+}
 
 /** One decision the user makes on a match (the three API actions). */
 export type MatchChoice =
