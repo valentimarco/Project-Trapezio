@@ -1,0 +1,247 @@
+import { describe, expect, it } from 'vitest'
+import type { ConflictWithOwner, Row } from '../../app/types'
+import {
+  bulkDecisions,
+  conflictLabel,
+  displayValue,
+  fetchAllConflicts,
+  groupByField,
+  optionLabel,
+  parseRowPairs,
+} from '../../app/utils/conflicts'
+
+/**
+ * Review 3's pure helpers: the labels of a conflict (owner, match, record,
+ * loaded row), the value shown for a field (`candidate.name` JSON,
+ * `account_manager` match ids), the bulk decisions, the defensive paging and
+ * the flat `[sheet, row, …]` pairs the source badges read.
+ */
+
+function c(over: Partial<ConflictWithOwner> = {}): ConflictWithOwner {
+  return {
+    id: 'c1',
+    kind: 'db_vs_file',
+    entity: 'candidate',
+    entity_id: null,
+    record_seq: null,
+    import_match_id: null,
+    field: 'candidate.role',
+    db_value: null,
+    file_value: null,
+    options: null,
+    chosen_value: null,
+    source_rows: [],
+    decision: null,
+    decided_at: null,
+    ...over,
+  }
+}
+
+const ctx = {
+  matchName: (_id: string) => undefined as string | undefined,
+  sheetName: (_index: number) => undefined as string | undefined,
+}
+
+describe('displayValue', () => {
+  it('candidate.name renders First Last', () => {
+    expect(displayValue('candidate.name', '{"last_name":"Rossi","first_name":"Mario"}', () => undefined)).toBe('Mario Rossi')
+  })
+
+  it('account_manager options render match names', () => {
+    expect(displayValue('account_manager', 'M7', id => id === 'M7' ? 'Silvia Guidi' : undefined)).toBe('Silvia Guidi')
+  })
+
+  it('account_manager falls back to the raw id when the match is unknown', () => {
+    expect(displayValue('account_manager', 'M9', () => undefined)).toBe('M9')
+  })
+
+  it('any other field is the raw string', () => {
+    expect(displayValue('placement.start_date', '2026-03-01', () => undefined)).toBe('2026-03-01')
+    expect(displayValue('candidate.role', 'Tech lead', () => undefined)).toBe('Tech lead')
+  })
+
+  it('a null value is a dash', () => {
+    expect(displayValue('candidate.role', null, () => undefined)).toBe('—')
+  })
+
+  it('candidate.name with invalid JSON is the raw text', () => {
+    expect(displayValue('candidate.name', 'Mario Rossi', () => undefined)).toBe('Mario Rossi')
+  })
+
+  it('candidate.name keeps the key order irrelevant and tolerates one missing part', () => {
+    expect(displayValue('candidate.name', '{"first_name":"Mario","last_name":"Rossi"}', () => undefined)).toBe('Mario Rossi')
+    expect(displayValue('candidate.name', '{"first_name":"Mario"}', () => undefined)).toBe('Mario')
+    expect(displayValue('candidate.name', '{"age":4}', () => undefined)).toBe('{"age":4}')
+  })
+})
+
+describe('conflictLabel', () => {
+  it('owner label wins', () => {
+    expect(conflictLabel(c({ owner: { label: 'Mario Rossi @ Acme S.p.A. · signed 2026-03' } as any }), ctx))
+      .toBe('Mario Rossi @ Acme S.p.A. · signed 2026-03')
+  })
+
+  it('fallback label for record conflicts', () => {
+    expect(conflictLabel(c({ record_seq: 12, source_rows: [0, 34, 0, 35], field: 'placement.start_date' }), { ...ctx, sheetName: () => 'Closing Q1' }))
+      .toBe('Record #12 · sheet Closing Q1 row 34')
+  })
+
+  it('fallback with loaded row', () => {
+    const row = { data: { 'client.name': 'Acme', 'candidate.full_name': { first_name: 'Mario', last_name: 'Rossi' } } } as any
+    expect(conflictLabel(c({ record_seq: 12, source_rows: [0, 34] }), { ...ctx, sheetName: () => 'Closing Q1', row }))
+      .toBe('Record #12 · sheet Closing Q1 row 34 · Acme · Mario Rossi')
+  })
+
+  it('the loaded row can carry first and last name separately', () => {
+    const row = { data: { 'candidate.first_name': 'Mario', 'candidate.last_name': 'Rossi' } } as any
+    expect(conflictLabel(c({ record_seq: 12, source_rows: [0, 34] }), { ...ctx, sheetName: () => 'Closing Q1', row }))
+      .toBe('Record #12 · sheet Closing Q1 row 34 · Mario Rossi')
+  })
+
+  it('the loaded row appends only the names it has', () => {
+    const row = { data: { 'candidate.first_name': 'Mario', 'candidate.last_name': 'Rossi' } } as any
+    expect(conflictLabel(c({ record_seq: 3, source_rows: [1, 9] }), { ...ctx, sheetName: () => 'Q2', row }))
+      .toBe('Record #3 · sheet Q2 row 9 · Mario Rossi')
+  })
+
+  it('an entity conflict uses the match name', () => {
+    expect(conflictLabel(
+      c({ import_match_id: 'M1', field: 'client.name', entity: 'client' }),
+      { ...ctx, matchName: id => id === 'M1' ? 'Acme S.p.A.' : undefined },
+    )).toBe('Acme S.p.A. · client.name')
+  })
+
+  it('an entity conflict without a known match falls back to the id', () => {
+    expect(conflictLabel(
+      c({ import_match_id: 'M9', field: 'client.name', entity: 'client' }),
+      ctx,
+    )).toBe('Match M9 · client.name')
+  })
+
+  it('a record without a sheet name still reads', () => {
+    expect(conflictLabel(c({ record_seq: 4, source_rows: [2, 7] }), ctx)).toBe('Record #4 · sheet 2 row 7')
+  })
+})
+
+describe('groupByField', () => {
+  it('groups in first-seen order', () => {
+    const groups = groupByField([
+      c({ id: 'a', field: 'candidate.role' }),
+      c({ id: 'b', field: 'placement.start_date', entity: 'placement' }),
+      c({ id: 'c', field: 'candidate.role' }),
+    ])
+    expect(groups.map(group => group.field)).toEqual(['candidate.role', 'placement.start_date'])
+    expect(groups[0]?.items.map(item => item.id)).toEqual(['a', 'c'])
+  })
+
+  it('keeps the same field of different entities apart', () => {
+    const groups = groupByField([
+      c({ id: 'a', entity: 'client', field: 'name' }),
+      c({ id: 'b', entity: 'candidate', field: 'name' }),
+    ])
+    expect(groups).toHaveLength(2)
+    expect(groups.map(group => group.entity)).toEqual(['client', 'candidate'])
+  })
+})
+
+describe('bulkDecisions', () => {
+  it('bulk only db_vs_file', () => {
+    expect(bulkDecisions([c({ id: 'a', kind: 'db_vs_file' }), c({ id: 'b', kind: 'within_file' })], 'keep_db'))
+      .toEqual([{ conflict_id: 'a', decision: 'keep_db' }])
+  })
+
+  it('maps take file too', () => {
+    expect(bulkDecisions([c({ id: 'a', kind: 'db_vs_file' })], 'take_file'))
+      .toEqual([{ conflict_id: 'a', decision: 'take_file' }])
+  })
+
+  it('returns an empty list when nothing is db_vs_file', () => {
+    expect(bulkDecisions([c({ id: 'b', kind: 'within_file' })], 'keep_db')).toEqual([])
+  })
+})
+
+describe('fetchAllConflicts', () => {
+  it('pages until total', async () => {
+    const all = Array.from({ length: 450 }, (_, i) => c({ id: String(i) }))
+    const offsets: number[] = []
+    const got = await fetchAllConflicts(async (off) => {
+      offsets.push(off)
+      return { items: all.slice(off, off + 200), total: 450 }
+    })
+    expect(got).toHaveLength(450)
+    expect(offsets).toEqual([0, 200, 400])
+  })
+
+  it('total 0 is one call and no items', async () => {
+    const offsets: number[] = []
+    const got = await fetchAllConflicts(async (off) => {
+      offsets.push(off)
+      return { items: [], total: 0 }
+    })
+    expect(got).toEqual([])
+    expect(offsets).toEqual([0])
+  })
+
+  it('an exact multiple of 200 does not loop forever', async () => {
+    const all = Array.from({ length: 600 }, (_, i) => c({ id: String(i) }))
+    const offsets: number[] = []
+    const got = await fetchAllConflicts(async (off) => {
+      offsets.push(off)
+      return { items: all.slice(off, off + 200), total: 600 }
+    })
+    expect(got).toHaveLength(600)
+    expect(offsets).toEqual([0, 200, 400])
+  })
+
+  it('stops when a page returns fewer items than expected', async () => {
+    const offsets: number[] = []
+    const got = await fetchAllConflicts(async (off) => {
+      offsets.push(off)
+      return { items: Array.from({ length: 100 }, (_, i) => c({ id: String(i) })), total: 500 }
+    })
+    expect(got).toHaveLength(100)
+    expect(offsets).toEqual([0])
+  })
+
+  it('stops when a lying total would otherwise loop forever', async () => {
+    const offsets: number[] = []
+    const got = await fetchAllConflicts(async (off) => {
+      offsets.push(off)
+      return { items: [], total: 10_000 }
+    })
+    expect(got).toEqual([])
+    expect(offsets).toEqual([0])
+  })
+})
+
+describe('parseRowPairs', () => {
+  it('turns the flat pairs into sheet/row objects', () => {
+    expect(parseRowPairs([0, 34, 1, 5])).toEqual([
+      { sheetIndex: 0, row: 34 },
+      { sheetIndex: 1, row: 5 },
+    ])
+  })
+
+  it('empty and odd input are safe', () => {
+    expect(parseRowPairs([])).toEqual([])
+    expect(parseRowPairs([0, 34, 1])).toEqual([{ sheetIndex: 0, row: 34 }])
+  })
+})
+
+describe('optionLabel', () => {
+  it('renders a candidate.name option from its JSON', () => {
+    expect(optionLabel(
+      c({ field: 'candidate.name' }),
+      { value: '{"first_name":"Mario","last_name":"Rossi"}', rows: [0, 4] },
+      () => undefined,
+    )).toBe('Mario Rossi')
+  })
+
+  it('renders an account_manager option by its match name', () => {
+    expect(optionLabel(
+      c({ field: 'account_manager', entity: 'placement' }),
+      { value: 'M7', rows: [0, 4] },
+      id => id === 'M7' ? 'Silvia Guidi' : undefined,
+    )).toBe('Silvia Guidi')
+  })
+})
