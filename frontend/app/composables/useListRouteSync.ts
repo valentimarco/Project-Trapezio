@@ -1,5 +1,5 @@
-import { watch } from 'vue'
-import type { LocationQuery, RouteLocationNormalizedLoaded, Router } from 'vue-router'
+import { watch, type Ref } from 'vue'
+import type { LocationQuery, LocationQueryRaw, RouteLocationNormalizedLoaded, Router } from 'vue-router'
 import { clearedQuery } from '../utils/listQuery'
 
 /**
@@ -17,8 +17,8 @@ import { clearedQuery } from '../utils/listQuery'
 export interface ListRouteSyncOptions {
   route: Pick<RouteLocationNormalizedLoaded, 'query'>
   router: Pick<Router, 'replace'>
-  debouncedQ: { value: string }
-  page: { value: number }
+  debouncedQ: Ref<string>
+  page: Ref<number>
   setSearch: (q: string, opts?: { immediate?: boolean; page?: number }) => void
   /** Filter keys removed by `clearFilters` in addition to `q` and `page`. */
   clearKeys: readonly string[]
@@ -66,7 +66,7 @@ export function useListRouteSync(options: ListRouteSyncOptions): { clearFilters:
       if (value === undefined) delete query[key]
       else query[key] = value
     }
-    void router.replace({ query })
+    void router.replace({ query: query as LocationQueryRaw })
   }
 
   return { clearFilters }

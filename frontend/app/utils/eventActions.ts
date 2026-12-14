@@ -56,7 +56,7 @@ export interface ActionCacheEntry {
 }
 
 export interface ActionCache {
-  getEntries(filters: { key: unknown[] }): ActionCacheEntry[]
+  getEntries(filters: { key: EntryKey }): ActionCacheEntry[]
   setQueryData(key: EntryKey, data: unknown): void
   invalidateQueries(options: { key: EntryKey }): unknown
 }
@@ -102,7 +102,7 @@ export function createEventActionApplier(deps: ActionApplierDeps): EventActionAp
         // and loading states), so the entries are inspected first and the
         // justified writes go out one `setQueryData` at a time.
         const { id, counters } = action.patchImport
-        const cached = queryCache.getEntries({ key: qk.imports.all }).map((entry) => {
+        const cached = queryCache.getEntries({ key: qk.imports.all as EntryKey }).map((entry) => {
           const state = entry.state.value
           return {
             key: entry.key,
