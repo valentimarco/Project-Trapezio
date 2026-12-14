@@ -1,5 +1,5 @@
 import { Node } from '@tiptap/core'
-import { Plugin, PluginKey, Selection } from '@tiptap/pm/state'
+import { Plugin, PluginKey, Selection, TextSelection } from '@tiptap/pm/state'
 
 /**
  * The charges table block marker `<div data-block="charges"></div>`.
@@ -50,8 +50,20 @@ export const ChargesBlock = Node.create({
         const afterPos = tr.mapping.map(topLevelAfter)
         const block = type.create()
         tr.insert(afterPos, block)
-        const insertionEnd = Math.min(afterPos + block.nodeSize, tr.doc.content.size)
-        tr.setSelection(Selection.near(tr.doc.resolve(insertionEnd), 1))
+        const insertionEnd = afterPos + block.nodeSize
+        const next = tr.doc.resolve(insertionEnd).nodeAfter
+        let cursorPos = insertionEnd + 1
+        if (!next || !next.isTextblock) {
+          const paragraphType = tr.doc.type.schema.nodes.paragraph
+          if (paragraphType) {
+            tr.insert(insertionEnd, paragraphType.create())
+            cursorPos = insertionEnd + 1
+          } else {
+            tr.setSelection(Selection.near(tr.doc.resolve(insertionEnd), 1))
+            return tr
+          }
+        }
+        tr.setSelection(TextSelection.create(tr.doc, cursorPos))
         return tr
       },
     })]

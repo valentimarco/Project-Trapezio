@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { Editor } from '@tiptap/core'
+import { TextSelection } from '@tiptap/pm/state'
 import StarterKit from '@tiptap/starter-kit'
 import { serializeFields } from '../../app/utils/templateHtml'
 import { templateExtensions } from '../../app/utils/templateEditor'
@@ -106,15 +107,67 @@ describe('ChargesBlock mention conversion', () => {
     editor.destroy()
   })
 
-  it('places the selection after the inserted block', () => {
+  it('places the selection at the start of a following paragraph', () => {
     const editor = createEditor('<p>Before</p><p>After</p>')
     setCursorAtTextEnd(editor, 'Before')
     insertChargesMention(editor)
     expect(() => editor.state.doc.check()).not.toThrow()
     expect(leadingChildTypes(editor, 3)).toEqual(['paragraph', 'chargesBlock', 'paragraph'])
-    const blockStart = editor.state.doc.child(0).nodeSize
-    const blockEnd = blockStart + editor.state.doc.child(1).nodeSize
-    expect(editor.state.selection.from).toBeGreaterThanOrEqual(blockEnd)
+    const blockEnd = editor.state.doc.child(0).nodeSize + editor.state.doc.child(1).nodeSize
+    expect(editor.state.selection).toBeInstanceOf(TextSelection)
+    expect(editor.state.selection.from).toBe(blockEnd + 1)
+    expect(editor.state.selection.$from.parent.textContent).toBe('After')
+    editor.commands.insertContent('x')
+    expect(editor.getHTML()).toBe('<p>Before</p><div data-block="charges"></div><p>xAfter</p>')
+    expect(() => editor.state.doc.check()).not.toThrow()
+    editor.destroy()
+  })
+
+  it('adds a text paragraph after the block when the mention is in the last top-level paragraph', () => {
+    const editor = createEditor('<p>Before</p>')
+    setCursorAtTextEnd(editor, 'Before')
+    insertChargesMention(editor)
+    expect(() => editor.state.doc.check()).not.toThrow()
+    expect(childTypes(editor)).toEqual(['paragraph', 'chargesBlock', 'paragraph'])
+    expect(editor.state.selection).toBeInstanceOf(TextSelection)
+    expect(editor.state.selection.$from.parent.type.name).toBe('paragraph')
+    expect(editor.state.selection.$from.parent.content.size).toBe(0)
+    expect(editor.state.doc.child(2).content.size).toBe(0)
+
+    editor.commands.insertContent('x')
+    expect(editor.getHTML()).toBe('<p>Before</p><div data-block="charges"></div><p>x</p>')
+    expect(() => editor.state.doc.check()).not.toThrow()
+    editor.destroy()
+  })
+
+  it('adds a text paragraph after the block when the mention is in a final list item', () => {
+    const editor = createEditor('<ul><li><p>Item</p></li></ul>')
+    setCursorAtTextEnd(editor, 'Item')
+    insertChargesMention(editor)
+    expect(() => editor.state.doc.check()).not.toThrow()
+    expect(childTypes(editor)).toEqual(['bulletList', 'chargesBlock', 'paragraph'])
+    expect(editor.state.selection).toBeInstanceOf(TextSelection)
+    expect(editor.state.selection.$from.parent.type.name).toBe('paragraph')
+    expect(editor.state.selection.$from.parent.content.size).toBe(0)
+
+    editor.commands.insertContent('x')
+    expect(editor.getHTML()).toBe('<ul><li><p>Item</p></li></ul><div data-block="charges"></div><p>x</p>')
+    expect(() => editor.state.doc.check()).not.toThrow()
+    editor.destroy()
+  })
+
+  it('restores the original document, mention included, in one undo step', () => {
+    const original = '<p>Spett.le <span data-field="client.name"></span> Before</p>'
+    const editor = createEditor(original)
+    editor.commands.focus('end')
+    insertChargesMention(editor)
+    expect(editor.getHTML()).toContain('<div data-block="charges"></div>')
+    expect(editor.getHTML()).not.toContain('data-field="charges"')
+
+    editor.commands.undo()
+    expect(serializeFields(editor.getHTML())).toBe(original)
+    expect(editor.getHTML()).toContain('data-field="client.name"')
+    expect(editor.getHTML()).not.toContain('data-block="charges"')
     editor.destroy()
   })
 })

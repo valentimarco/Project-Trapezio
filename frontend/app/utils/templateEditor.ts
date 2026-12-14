@@ -8,11 +8,14 @@ import { TextAlign } from '@tiptap/extension-text-align'
 import { TemplateFieldMention } from '~/components/templates/TemplateFieldMention'
 import { ChargesBlock } from '~/components/templates/ChargesBlock'
 
+/** The Image options shared by the page's `UEditor :image` prop and the tests. */
+export const TEMPLATE_IMAGE_OPTIONS = { allowBase64: true }
+
 /**
  * The template editor's TipTap extension list, shared by the page and the
  * editor tests. `includeImage` is false on the page because `UEditor` owns
  * its built-in Image extension through its `image` prop (configured with
- * `{ allowBase64: true }` there); the tests use the default list, which
+ * `TEMPLATE_IMAGE_OPTIONS` there); the tests use the default list, which
  * includes the same Image configuration.
  */
 export function templateExtensions(options: { includeImage?: boolean } = {}): Extensions {
@@ -26,7 +29,7 @@ export function templateExtensions(options: { includeImage?: boolean } = {}): Ex
     TextAlign.configure({ types: ['heading', 'paragraph'] }),
   ]
   if (options.includeImage !== false) {
-    extensions.push(Image.configure({ allowBase64: true }))
+    extensions.push(Image.configure(TEMPLATE_IMAGE_OPTIONS))
   }
   return extensions
 }

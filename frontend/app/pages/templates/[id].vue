@@ -5,7 +5,7 @@ import type { Editor } from '@tiptap/vue-3'
 import type { CatalogField, InvoiceTemplate, TemplateField } from '~/types'
 import { ApiError } from '~/utils/apiError'
 import { qk } from '~/utils/queryKeys'
-import { insertField, templateExtensions } from '~/utils/templateEditor'
+import { insertField, TEMPLATE_IMAGE_OPTIONS, templateExtensions } from '~/utils/templateEditor'
 import { applySaved, isTemplateDirty, seedBaseline, type TemplateBaseline } from '~/utils/templateDraft'
 import {
   mentionItems,
@@ -439,7 +439,7 @@ onBeforeUnmount(() => {
                 v-model="bodyHtml"
                 content-type="html"
                 :mention="false"
-                :image="{ allowBase64: true }"
+                :image="TEMPLATE_IMAGE_OPTIONS"
                 :extensions="extensions"
                 :handlers="customHandlers"
                 placeholder="Write the invoice template. Type { for a field."
