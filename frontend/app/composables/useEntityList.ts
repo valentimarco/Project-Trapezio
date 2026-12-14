@@ -1,5 +1,6 @@
 import { computed, getCurrentScope, onScopeDispose, ref, watch, type Ref } from 'vue'
 import { useQuery, type EntryKey } from '@pinia/colada'
+import type { ApiError } from '~/utils/apiError'
 import { clampPage } from '~/utils/pagination'
 
 /**
@@ -70,6 +71,8 @@ export interface EntityList<T> {
   items: Ref<T[]>
   total: Ref<number>
   isLoading: Ref<boolean>
+  /** The query's last failure (the page shows its `ui.message` with a Retry). */
+  error: Ref<ApiError | null>
   /** Route-driven search/page changes: no debounce unless asked, and no page reset. */
   setSearch: (q: string, opts?: SetSearchOptions) => void
   refetch: () => void
@@ -132,7 +135,7 @@ export function useEntityList<T>(
     extra: extra?.value,
   }))
 
-  const { data, isLoading, refetch } = useQuery<{ items: T[]; total: number }>({
+  const { data, isLoading, error, refetch } = useQuery<{ items: T[]; total: number }, ApiError>({
     key: () => [...key, 'list', debouncedQ.value, page.value, extra?.value ?? {}] as EntryKey,
     query: () => fetcher(params.value),
   })
@@ -159,6 +162,7 @@ export function useEntityList<T>(
     items,
     total,
     isLoading,
+    error,
     setSearch,
     refetch: () => { void refetch() },
   }
