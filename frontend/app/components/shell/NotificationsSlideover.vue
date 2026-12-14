@@ -3,6 +3,7 @@ import { useQuery, useQueryCache, type EntryKey } from '@pinia/colada'
 import { ApiError } from '~/utils/apiError'
 import type { WireNotification } from '~/utils/eventRouting'
 import { formatDateTime } from '~/utils/format'
+import { notificationColor } from '~/utils/notificationKinds'
 import { notificationLink } from '~/utils/notificationLink'
 import { qk } from '~/utils/queryKeys'
 
@@ -26,23 +27,6 @@ const { data: inbox, error, isLoading } = useQuery({
 
 const items = computed(() => inbox.value?.items ?? [])
 const loadError = computed(() => (error.value instanceof ApiError ? error.value.ui.message : undefined))
-
-/** Badge colour per kind — the same colours `routeEvent` gives its toasts. */
-const KIND_COLOR: Record<WireNotification['kind'], 'success' | 'warning' | 'error' | 'info' | 'neutral'> = {
-  review_ready: 'warning',
-  matches_ready: 'warning',
-  conflicts_ready: 'warning',
-  completed: 'success',
-  failed: 'error',
-  commit_failed: 'error',
-  duplicate_upload: 'warning',
-  gyver_stage: 'neutral',
-  clients_created: 'info',
-  billing_run_completed: 'success',
-  billing_run_failed: 'error',
-  invoice_sent: 'success',
-  invoice_send_failed: 'error',
-}
 
 const markingAll = ref(false)
 
@@ -116,7 +100,7 @@ async function open(n: WireNotification) {
           @click="open(n)"
         >
           <UChip standalone inset :show="!n.read_at" />
-          <UBadge :color="KIND_COLOR[n.kind]" variant="subtle">
+          <UBadge :color="notificationColor(n.kind)" variant="subtle">
             {{ n.kind.replaceAll('_', ' ') }}
           </UBadge>
           <span class="flex-1 truncate text-sm">{{ n.title }}</span>

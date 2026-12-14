@@ -1,6 +1,10 @@
-import type { ChangedEvent, ImportStatus, Notification, ProgressEvent } from '~/types'
+import type { ChangedEvent, ProgressEvent } from '~/types'
+import {
+  NOTIFICATION_KINDS,
+  notificationColor,
+  type WireNotification,
+} from './notificationKinds'
 import { qk } from './queryKeys'
-import { statusColor } from './statusColor'
 
 /**
  * Query keys refreshed when the SSE connection comes back or the tab
@@ -23,13 +27,7 @@ export const REFETCH_VITAL_KEYS: readonly (readonly unknown[])[] = [
  * table stays trivially testable and one place to read.
  */
 
-type BillingSchemas = import('~/types/billing').components['schemas']
-
-/** Notification kinds of both specs: openapi.yaml's eight plus the billing additions. */
-export type NotificationKind = Notification['kind'] | BillingSchemas['NotificationKind']
-
-/** A notification off the wire: `Notification`'s shape with the kinds of both specs. */
-export type WireNotification = Omit<Notification, 'kind'> & { kind: NotificationKind }
+export type { NotificationKind, WireNotification } from './notificationKinds'
 
 /** The three frames of `/events`; for a notification the SSE id equals `data.id`. */
 export type GyverEvent =
@@ -95,15 +93,6 @@ function num(v: unknown): number {
   return typeof v === 'number' ? v : 0
 }
 
-/** The import status each notification kind corresponds to (its toast colour comes from it). */
-const IMPORT_TOAST_STATUS: Record<'review_ready' | 'matches_ready' | 'conflicts_ready' | 'completed' | 'failed', ImportStatus> = {
-  review_ready: 'awaiting_review',
-  matches_ready: 'awaiting_matches',
-  conflicts_ready: 'awaiting_commit',
-  completed: 'completed',
-  failed: 'failed',
-}
-
 /** `changed` resource → the list query of that resource. */
 const CHANGED_LIST_KEYS: Record<ChangedEvent['resource'], unknown[]> = {
   invoices: qk.invoices.all,
@@ -158,14 +147,12 @@ function notificationActions(n: WireNotification): EventAction[] {
         actions.push({ invalidate: qk.imports.one(n.import_job_id) }, { invalidate: qk.imports.all })
       }
       actions.push({ invalidate: qk.dashboard })
+      const to = NOTIFICATION_KINDS[n.kind].link(n)
       actions.push({
         toast: {
           title: n.title,
-          color:
-            n.kind === 'commit_failed' ? 'error'
-            : n.kind === 'duplicate_upload' ? 'warning'
-            : statusColor('import', IMPORT_TOAST_STATUS[n.kind]),
-          ...(n.import_job_id ? { to: `/imports/${n.import_job_id}` } : {}),
+          color: notificationColor(n.kind),
+          ...(to ? { to } : {}),
           actionLabel: 'Open',
         },
       })
@@ -181,8 +168,8 @@ function notificationActions(n: WireNotification): EventAction[] {
         {
           toast: {
             title: count === 1 ? '1 new client needs billing rules' : `${count} new clients need billing rules`,
-            color: 'info',
-            to: '/clients?rules_missing=true',
+            color: notificationColor('clients_created'),
+            to: NOTIFICATION_KINDS.clients_created.link(n),
             actionLabel: 'Set rules',
           },
         },
@@ -198,8 +185,8 @@ function notificationActions(n: WireNotification): EventAction[] {
         {
           toast: {
             title: `Billing run done: ${num(counts.created)} new, ${num(counts.blocked)} blocked, ${num(counts.ready_for_review)} ready`,
-            color: statusColor('run', 'completed'),
-            to: '/invoices',
+            color: notificationColor('billing_run_completed'),
+            to: NOTIFICATION_KINDS.billing_run_completed.link(n),
             actionLabel: 'Open',
           },
         },
@@ -209,14 +196,13 @@ function notificationActions(n: WireNotification): EventAction[] {
       return [
         { invalidate: qk.dashboard },
         { invalidate: qk.invoices.all },
-        { toast: { title: n.title, color: statusColor('run', 'failed'), to: '/invoices', actionLabel: 'Open' } },
+        { toast: { title: n.title, color: notificationColor('billing_run_failed'), to: NOTIFICATION_KINDS.billing_run_failed.link(n), actionLabel: 'Open' } },
       ]
 
     // One invoice: refresh the whole invoices prefix (open detail, list and
     // Home sources) + dashboard; toast the delivery outcome.
     case 'invoice_sent':
     case 'invoice_send_failed': {
-      const invoiceId = typeof p.invoice_id === 'string' ? p.invoice_id : null
       const actions: EventAction[] = [
         { invalidate: qk.invoices.all },
         { invalidate: qk.dashboard },
@@ -224,8 +210,8 @@ function notificationActions(n: WireNotification): EventAction[] {
       actions.push({
         toast: {
           title: n.title,
-          color: statusColor('delivery', n.kind === 'invoice_sent' ? 'sent' : 'failed'),
-          to: invoiceId ? `/invoices/${invoiceId}` : '/invoices',
+          color: notificationColor(n.kind),
+          to: NOTIFICATION_KINDS[n.kind].link(n),
           actionLabel: 'Open',
         },
       })
