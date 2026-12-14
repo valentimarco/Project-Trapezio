@@ -1,13 +1,16 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import type { ConflictWithOwner, Row } from '../../app/types'
 import {
   bulkDecisions,
+  clampPage,
+  commitBlocked,
   conflictLabel,
   displayValue,
   fetchAllConflicts,
   groupByField,
   optionLabel,
   parseRowPairs,
+  sendInChunks,
 } from '../../app/utils/conflicts'
 
 /**
@@ -243,5 +246,156 @@ describe('optionLabel', () => {
       { value: 'M7', rows: [0, 4] },
       id => id === 'M7' ? 'Silvia Guidi' : undefined,
     )).toBe('Silvia Guidi')
+  })
+})
+
+describe('displayValue sides', () => {
+  const nameFor = (id: string) => id === 'AM1' ? 'Silvia Guidi' : undefined
+  const existing = (id: string) => id === 'E1' ? 'Giulia Bianchi' : undefined
+
+  it('a db_vs_file account_manager database value is an existing entity id', () => {
+    expect(displayValue('account_manager', 'E1', nameFor, { side: 'db', entityName: existing }))
+      .toBe('Giulia Bianchi')
+  })
+
+  it('a db side with no entity name falls back to the id', () => {
+    expect(displayValue('account_manager', 'E1', nameFor, { side: 'db', entityName: () => undefined }))
+      .toBe('E1')
+  })
+
+  it('the file side keeps resolving match ids', () => {
+    expect(displayValue('account_manager', 'AM1', nameFor, { side: 'file', entityName: existing }))
+      .toBe('Silvia Guidi')
+  })
+
+  it('a within_file option has no side and keeps the match behaviour', () => {
+    expect(optionLabel(
+      c({ field: 'account_manager', kind: 'within_file', entity: 'placement' }),
+      { value: 'AM1', rows: [0, 4] },
+      nameFor,
+    )).toBe('Silvia Guidi')
+  })
+
+  it('other fields are unaffected by the side options', () => {
+    expect(displayValue('placement.start_date', '2026-03-01', nameFor, { side: 'db', entityName: existing }))
+      .toBe('2026-03-01')
+    expect(displayValue('candidate.name', '{"first_name":"Mario","last_name":"Rossi"}', nameFor, { side: 'db' }))
+      .toBe('Mario Rossi')
+  })
+})
+
+describe('clampPage', () => {
+  it('total 0 goes to page 1', () => {
+    expect(clampPage(2, 0, 200)).toBe(1)
+  })
+
+  it('a page past the last goes to the last page', () => {
+    expect(clampPage(3, 250, 200)).toBe(2)
+    expect(clampPage(9, 400, 200)).toBe(2)
+  })
+
+  it('a page below 1 goes to page 1', () => {
+    expect(clampPage(0, 450, 200)).toBe(1)
+    expect(clampPage(-2, 450, 200)).toBe(1)
+  })
+
+  it('a page in range is unchanged', () => {
+    expect(clampPage(2, 450, 200)).toBe(2)
+    expect(clampPage(1, 200, 200)).toBe(1)
+  })
+
+  it('the exact total still lands on the last page', () => {
+    expect(clampPage(4, 600, 200)).toBe(3)
+  })
+})
+
+describe('sendInChunks', () => {
+  async function run<T>(inputs: T[], size?: number, failAt?: number) {
+    const chunks: T[][] = []
+    const boom = new Error('boom')
+    const result = await sendInChunks(inputs, async (chunk) => {
+      chunks.push(chunk)
+      if (failAt !== undefined && chunks.length === failAt) throw boom
+    }, size)
+    return { chunks, result, boom }
+  }
+
+  it('sends nothing for no items and applies none', async () => {
+    const { chunks, result } = await run([])
+    expect(chunks).toEqual([])
+    expect(result).toEqual({ applied: 0 })
+  })
+
+  it('sends one item', async () => {
+    const { chunks, result } = await run(['a'])
+    expect(chunks).toEqual([['a']])
+    expect(result).toEqual({ applied: 1 })
+  })
+
+  it('exactly 500 is one chunk', async () => {
+    const items = Array.from({ length: 500 }, (_, i) => i)
+    const { chunks, result } = await run(items)
+    expect(chunks.map(chunk => chunk.length)).toEqual([500])
+    expect(result).toEqual({ applied: 500 })
+  })
+
+  it('501 is 500 then 1', async () => {
+    const items = Array.from({ length: 501 }, (_, i) => i)
+    const { chunks, result } = await run(items)
+    expect(chunks.map(chunk => chunk.length)).toEqual([500, 1])
+    expect(result).toEqual({ applied: 501 })
+  })
+
+  it('1200 is 500, 500, 200', async () => {
+    const items = Array.from({ length: 1200 }, (_, i) => i)
+    const { chunks, result } = await run(items)
+    expect(chunks.map(chunk => chunk.length)).toEqual([500, 500, 200])
+    expect(result).toEqual({ applied: 1200 })
+  })
+
+  it('a failing second chunk applies the first and stops', async () => {
+    const items = Array.from({ length: 1200 }, (_, i) => i)
+    const { chunks, result, boom } = await run(items, undefined, 2)
+    expect(chunks.map(chunk => chunk.length)).toEqual([500, 500])
+    expect(result).toEqual({ applied: 500, error: boom })
+  })
+
+  it('respects a custom chunk size', async () => {
+    const { chunks, result } = await run([1, 2, 3, 4, 5], 2)
+    expect(chunks.map(chunk => chunk.length)).toEqual([2, 2, 1])
+    expect(result).toEqual({ applied: 5 })
+  })
+})
+
+describe('commitBlocked', () => {
+  const clear = { pending: 0, bulkActive: false, fetching: false, committing: false, hasSummary: true }
+
+  it('only an idle screen with a summary may commit', () => {
+    expect(commitBlocked(clear)).toBeNull()
+  })
+
+  it('a saving decision blocks', () => {
+    expect(commitBlocked({ ...clear, pending: 1 })).toBe('Saving decisions…')
+  })
+
+  it('a bulk run blocks', () => {
+    expect(commitBlocked({ ...clear, bulkActive: true })).toBe('Applying decisions…')
+  })
+
+  it('a fetching conflicts list blocks', () => {
+    expect(commitBlocked({ ...clear, fetching: true })).toBe('Refreshing conflicts…')
+  })
+
+  it('an in-flight commit blocks', () => {
+    expect(commitBlocked({ ...clear, committing: true })).toBe('Committing…')
+  })
+
+  it('a missing summary blocks', () => {
+    expect(commitBlocked({ ...clear, hasSummary: false })).toBe('Waiting for the summary…')
+  })
+
+  it('the most specific state wins', () => {
+    expect(commitBlocked({ ...clear, pending: 1, bulkActive: true, fetching: true })).toBe('Saving decisions…')
+    expect(commitBlocked({ ...clear, pending: 1, bulkActive: true, fetching: true, committing: true })).toBe('Committing…')
   })
 })

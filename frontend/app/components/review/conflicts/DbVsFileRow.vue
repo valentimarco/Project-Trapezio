@@ -1,7 +1,9 @@
 <script setup lang="ts">
+import { useQuery } from '@pinia/colada'
 import type { ConflictWithOwner, Row } from '~/types'
 import { useActionError } from '~/composables/useActionError'
 import { useRowLookup } from '~/composables/useRowLookup'
+import { ApiError } from '~/utils/apiError'
 import { conflictLabel, displayValue } from '~/utils/conflicts'
 
 /**
@@ -31,6 +33,7 @@ const emit = defineEmits<{
 
 const lookup = useRowLookup(props.importId)
 const onActionError = useActionError(() => props.importId)
+const { api, unwrap } = useApi()
 
 const decisions = [
   { label: 'Take file', value: 'take_file' },
@@ -39,8 +42,39 @@ const decisions = [
 
 const selected = computed(() => props.decision ?? 'take_file')
 
-const dbValue = computed(() => displayValue(props.conflict.field, props.conflict.db_value, props.matchName))
-const fileValue = computed(() => displayValue(props.conflict.field, props.conflict.file_value, props.matchName))
+/**
+ * A db_vs_file `account_manager` value is asymmetric: the database side is
+ * the existing manager's id (`GET /account-managers/{id}`), the file side is
+ * an import match id. Only rows that actually render one ask; the query
+ * cache dedupes them and an error silently falls back to the id.
+ */
+const dbAccountManagerId = computed(() =>
+  props.conflict.field === 'account_manager' && props.conflict.kind === 'db_vs_file'
+    ? props.conflict.db_value
+    : null,
+)
+
+const { data: dbAccountManagerName } = useQuery<string, ApiError>({
+  key: () => ['entities', 'account_manager', dbAccountManagerId.value],
+  query: async () => {
+    const manager = await unwrap(api.GET('/account-managers/{id}', {
+      params: { path: { id: dbAccountManagerId.value! } },
+    }))
+    return manager.name
+  },
+  enabled: () => dbAccountManagerId.value !== null,
+  staleTime: 60 * 60 * 1000,
+})
+
+const dbValue = computed(() => displayValue(props.conflict.field, props.conflict.db_value, props.matchName,
+  dbAccountManagerId.value !== null
+    ? { side: 'db', entityName: () => dbAccountManagerName.value ?? undefined }
+    : undefined,
+))
+
+const fileValue = computed(() => displayValue(props.conflict.field, props.conflict.file_value, props.matchName,
+  dbAccountManagerId.value !== null ? { side: 'file' } : undefined,
+))
 
 const namesOpen = ref(false)
 const row = ref<Row | null | undefined>(undefined)

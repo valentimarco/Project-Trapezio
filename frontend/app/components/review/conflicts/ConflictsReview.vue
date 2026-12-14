@@ -1,3 +1,8 @@
+<script lang="ts">
+/** One commit modal at a time, even across two quick clicks (module scope, not per instance). */
+let openingCommit = false
+</script>
+
 <script setup lang="ts">
 import { useQuery, useQueryCache, type EntryKey } from '@pinia/colada'
 import type { AccordionItem, TabsItem, ToggleGroupItem } from '@nuxt/ui'
@@ -16,9 +21,12 @@ import { forgetRowLookup } from '~/composables/useRowLookup'
 import { ApiError } from '~/utils/apiError'
 import {
   bulkDecisions,
+  clampPage,
+  commitBlocked,
   fetchAllConflicts,
   groupByField,
   PAGE_SIZE,
+  sendInChunks,
   type ConflictSummary,
   type FieldGroup,
 } from '~/utils/conflicts'
@@ -143,7 +151,7 @@ watch(() => route.query.kind, (value) => {
 })
 
 // -- Conflicts list + summary --------------------------------------------
-const { data: listData, error: listError, isPending: listPending } = useQuery<ConflictListPage, ApiError>({
+const { data: listData, error: listError, isPending: listPending, isLoading: listLoading } = useQuery<ConflictListPage, ApiError>({
   key: () => [...qk.imports.conflicts(props.importId), 'list', entity.value, kind.value, page.value],
   query: async () => {
     const query: { entity: ConflictEntity; kind?: ConflictKind; limit: number; offset: number } = {
@@ -167,6 +175,17 @@ const summary = ref<ConflictSummary | null>(null)
 watch(listData, (data) => {
   if (data?.summary) summary.value = data.summary
 }, { immediate: true })
+
+/**
+ * A pick or a bulk run can remove conflicts, leaving the open page past the
+ * end. Move to the last page that exists; a page that is already valid does
+ * not change, so this settles instead of requesting in a loop.
+ */
+watch(listData, (data) => {
+  if (!data) return
+  const next = clampPage(page.value, data.total, PAGE_SIZE)
+  if (next !== page.value) page.value = next
+})
 
 // -- Counts per entity (badge hidden until loaded) -----------------------
 function useEntityCount(target: ConflictEntity) {
@@ -316,6 +335,7 @@ watch([entity, kind, groups], ([activeEntityValue, activeKindValue, currentGroup
 // -- Decisions ------------------------------------------------------------
 const tracker = createPendingTracker()
 const pendingIds = reactive<Record<string, boolean>>({})
+const pendingCount = computed(() => Object.keys(pendingIds).length)
 const rowErrors = reactive<Record<string, RowError>>({})
 const decisions = reactive<Record<string, 'take_file' | 'keep_db'>>({})
 const chosen = reactive<Record<string, string>>({})
@@ -425,15 +445,25 @@ async function runBulk(
     })
     if (!ok) return
 
-    for (let index = 0; index < inputs.length; index += 500) {
-      await sendDecisions(inputs.slice(index, index + 500))
+    const outcome = await sendInChunks(inputs, sendDecisions)
+    if (outcome.error) {
+      const message = outcome.error instanceof ApiError
+        ? outcome.error.ui.message
+        : outcome.error instanceof Error ? outcome.error.message : 'Something went wrong'
+      toast.add({
+        title: outcome.applied
+          ? `Applied ${outcome.applied} of ${inputs.length} decisions, then: ${message}`
+          : `No decision was applied: ${message}`,
+        color: 'error',
+      })
+    } else {
+      toast.add({ title: `Applied ${word} to ${inputs.length} ${noun}`, color: 'success' })
     }
-    toast.add({ title: `Applied ${word} to ${inputs.length} ${noun}`, color: 'success' })
-    refresh()
   } catch (error) {
     onActionError(error)
   } finally {
     bulkField.value = null
+    refresh()
   }
 }
 
@@ -445,6 +475,15 @@ function retryConflicts(): void {
 const reopening = ref(false)
 const reopenBlocked = ref(reopenRefused.has(props.importId))
 const committing = ref(false)
+
+/** Commit waits for every decision, every bulk chunk and a settled list/summary. */
+const commitReason = computed(() => commitBlocked({
+  pending: pendingCount.value,
+  bulkActive: bulkField.value !== null,
+  fetching: listLoading.value,
+  committing: committing.value,
+  hasSummary: !!summary.value,
+}))
 
 async function backToMatches(): Promise<void> {
   if (reopening.value || reopenBlocked.value) return
@@ -469,24 +508,31 @@ async function backToMatches(): Promise<void> {
 }
 
 async function openCommit(): Promise<void> {
-  if (committing.value || !summary.value) return
-  const modal = overlay.create(CommitModal, {
-    destroyOnClose: true,
-    props: { summary: summary.value },
-  })
-  const confirmed = await modal.open()
-  if (confirmed !== true) return
-
-  committing.value = true
+  if (openingCommit || commitReason.value) return
+  openingCommit = true
   try {
-    await unwrap(api.POST('/imports/{id}/commit', { params: { path: { id: props.importId } } }))
-    toast.add({ title: 'Commit started', color: 'success' })
-    queryCache.invalidateQueries({ key: qk.imports.one(props.importId) as EntryKey })
-    queryCache.invalidateQueries({ key: qk.dashboard as EntryKey })
-  } catch (error) {
-    onActionError(error)
+    const modal = overlay.create(CommitModal, {
+      destroyOnClose: true,
+      props: { summary: summary.value! },
+    })
+    const confirmed = await modal.open()
+    // The screen may have started saving or refetching while the modal was
+    // open: never commit a summary that no longer matches the conflicts.
+    if (confirmed !== true || commitReason.value) return
+
+    committing.value = true
+    try {
+      await unwrap(api.POST('/imports/{id}/commit', { params: { path: { id: props.importId } } }))
+      toast.add({ title: 'Commit started', color: 'success' })
+      queryCache.invalidateQueries({ key: qk.imports.one(props.importId) as EntryKey })
+      queryCache.invalidateQueries({ key: qk.dashboard as EntryKey })
+    } catch (error) {
+      onActionError(error)
+    } finally {
+      committing.value = false
+    }
   } finally {
-    committing.value = false
+    openingCommit = false
   }
 }
 </script>
@@ -527,15 +573,18 @@ async function openCommit(): Promise<void> {
       </template>
     </UAlert>
 
-    <UEmpty
-      v-else-if="!items.length"
-      icon="i-lucide-git-compare"
-      title="No conflicts"
-      description="No conflicts here. The summary above is what the commit will write."
-    />
-
     <template v-else>
+      <UEmpty
+        v-if="!items.length && total === 0"
+        icon="i-lucide-git-compare"
+        title="No conflicts"
+        description="No conflicts here. The summary above is what the commit will write."
+      />
+
+      <USkeleton v-else-if="!items.length" class="h-24 w-full" />
+
       <UAccordion
+        v-else
         v-model="openGroups"
         type="multiple"
         :items="accordionItems"
@@ -603,13 +652,17 @@ async function openCommit(): Promise<void> {
         @click="backToMatches()"
       />
 
-      <UButton
-        class="ms-auto"
-        label="Commit"
-        :loading="committing"
-        :disabled="committing || !summary"
-        @click="openCommit()"
-      />
+      <div class="ms-auto flex flex-col items-end gap-1">
+        <UButton
+          label="Commit"
+          :loading="committing"
+          :disabled="commitReason !== null"
+          @click="openCommit()"
+        />
+        <span v-if="commitReason" class="text-muted text-xs">
+          {{ commitReason }}
+        </span>
+      </div>
     </div>
   </div>
 </template>

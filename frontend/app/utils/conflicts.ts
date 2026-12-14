@@ -71,15 +71,28 @@ function candidateName(raw: string): string {
   return full.length ? full.join(' ') : raw
 }
 
+/** How a value is named on the database or the file side. */
+export interface DisplayValueOptions {
+  side?: 'db' | 'file'
+  /** Names an existing entity id (an account manager's database side). */
+  entityName?(id: string): string | undefined
+}
+
 /** The value shown for a conflict field; null is a dash. */
 export function displayValue(
   field: string,
   v: string | null,
   matchName: (id: string) => string | undefined,
+  opts?: DisplayValueOptions,
 ): string {
   if (v === null) return DASH
   if (field === 'candidate.name') return candidateName(v)
-  if (field === 'account_manager') return matchName(v) ?? v
+  if (field === 'account_manager') {
+    // A db_vs_file database value is the existing account manager's id; its
+    // file value and every within_file option are import match ids.
+    if (opts?.side === 'db') return opts.entityName?.(v) ?? v
+    return matchName(v) ?? v
+  }
   return v
 }
 
@@ -181,6 +194,61 @@ export async function fetchAllConflicts(
     offset += page.items.length
   }
   return out
+}
+
+/**
+ * The page a list may keep: page 1 for an empty list, the last page when the
+ * current one fell past the end (a decision or a bulk run can remove
+ * conflicts), 1 below the range.
+ */
+export function clampPage(page: number, total: number, pageSize: number): number {
+  if (total <= 0) return 1
+  const last = Math.max(1, Math.ceil(total / pageSize))
+  if (page < 1) return 1
+  return Math.min(page, last)
+}
+
+/**
+ * Sends decisions in sequential chunks of `size` (the API's bulk limit is
+ * 500). It stops at the first failing chunk, never throws and reports how
+ * many items the successful chunks carried, so a partial bulk can say what
+ * it wrote before the error.
+ */
+export async function sendInChunks<T>(
+  inputs: T[],
+  send: (chunk: T[]) => Promise<void>,
+  size = 500,
+): Promise<{ applied: number; error?: unknown }> {
+  const chunkSize = Math.max(1, Math.floor(size))
+  let applied = 0
+  for (let index = 0; index < inputs.length; index += chunkSize) {
+    const chunk = inputs.slice(index, index + chunkSize)
+    try {
+      await send(chunk)
+      applied += chunk.length
+    } catch (error) {
+      return { applied, error }
+    }
+  }
+  return { applied }
+}
+
+export interface CommitGuardState {
+  pending: number
+  bulkActive: boolean
+  fetching: boolean
+  committing: boolean
+  hasSummary: boolean
+}
+
+/** Why Commit cannot be pressed now, or null when it can. */
+export function commitBlocked(state: CommitGuardState): string | null {
+  if (state.committing) return 'Committing…'
+  if (state.pending > 0) return 'Saving decisions…'
+  if (state.bulkActive) return 'Applying decisions…'
+  if (state.fetching) return 'Refreshing conflicts…'
+  if (!state.hasSummary) return 'Waiting for the summary…'
+  return null
 }
 
 /**
