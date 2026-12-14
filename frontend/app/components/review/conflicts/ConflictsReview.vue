@@ -19,13 +19,12 @@ import type {
 import { useActionError } from '~/composables/useActionError'
 import { forgetRowLookup } from '~/composables/useRowLookup'
 import { ApiError } from '~/utils/apiError'
+import { runBulkDecisions } from '~/utils/bulkDecisions'
 import {
-  bulkDecisions,
   commitBlocked,
-  fetchAllConflicts,
+  commitConfirmation,
   groupByField,
   PAGE_SIZE,
-  sendInChunks,
   type ConflictSummary,
   type FieldGroup,
 } from '~/utils/conflicts'
@@ -417,53 +416,28 @@ async function runBulk(
   if (bulkField.value) return
   bulkField.value = group.field
   try {
-    const all = await fetchAllConflicts(async (offset) => {
-      const data = await unwrap(billing.GET('/imports/{id}/conflicts', {
-        params: {
-          path: { id: props.importId },
-          query: { entity: group.entity, kind: 'db_vs_file', limit: PAGE_SIZE, offset },
-        },
-      }))
-      return { items: data.items as ConflictWithOwner[], total: data.total }
+    await runBulkDecisions({
+      group,
+      decision: input.decision,
+      ...(input.client ? { client: input.client } : {}),
+    }, {
+      fetchAll: async (offset) => {
+        const data = await unwrap(billing.GET('/imports/{id}/conflicts', {
+          params: {
+            path: { id: props.importId },
+            query: { entity: group.entity, kind: 'db_vs_file', limit: PAGE_SIZE, offset },
+          },
+        }))
+        return { items: data.items as ConflictWithOwner[], total: data.total }
+      },
+      send: sendDecisions,
+      confirm,
+      toast,
+      onActionError,
+      refresh,
     })
-
-    let target = all.filter(conflict => conflict.field === group.field)
-    if (input.client) target = target.filter(conflict => conflict.owner?.client_id === input.client?.id)
-    const inputs = bulkDecisions(target, input.decision)
-
-    if (!inputs.length) {
-      toast.add({ title: 'Nothing to apply', color: 'neutral' })
-      return
-    }
-
-    const word = input.decision === 'keep_db' ? 'keep database' : 'take file'
-    const noun = inputs.length === 1 ? 'conflict' : 'conflicts'
-    const ok = await confirm({
-      title: input.decision === 'keep_db' ? 'Keep the database values' : 'Take the file values',
-      description: `Apply ${word} to ${inputs.length} ${noun} of ${group.field}${input.client ? ` for ${input.client.label}` : ''}?`,
-      confirmLabel: 'Apply',
-    })
-    if (!ok) return
-
-    const outcome = await sendInChunks(inputs, sendDecisions)
-    if (outcome.error) {
-      const message = outcome.error instanceof ApiError
-        ? outcome.error.ui.message
-        : outcome.error instanceof Error ? outcome.error.message : 'Something went wrong'
-      toast.add({
-        title: outcome.applied
-          ? `Applied ${outcome.applied} of ${inputs.length} decisions, then: ${message}`
-          : `No decision was applied: ${message}`,
-        color: 'error',
-      })
-    } else {
-      toast.add({ title: `Applied ${word} to ${inputs.length} ${noun}`, color: 'success' })
-    }
-  } catch (error) {
-    onActionError(error)
   } finally {
     bulkField.value = null
-    refresh()
   }
 }
 
@@ -483,6 +457,7 @@ const commitReason = computed(() => commitBlocked({
   fetching: listLoading.value,
   committing: committing.value,
   hasSummary: !!summary.value,
+  listError: Boolean(listError.value),
 }))
 
 async function backToMatches(): Promise<void> {
@@ -518,7 +493,9 @@ async function openCommit(): Promise<void> {
     const confirmed = await modal.open()
     // The screen may have started saving or refetching while the modal was
     // open: never commit a summary that no longer matches the conflicts.
-    if (confirmed !== true || commitReason.value) return
+    const outcome = commitConfirmation(confirmed, commitReason.value)
+    if (outcome.toast) toast.add(outcome.toast)
+    if (!outcome.commit) return
 
     committing.value = true
     try {

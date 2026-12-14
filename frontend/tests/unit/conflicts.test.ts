@@ -3,6 +3,7 @@ import type { ConflictWithOwner, Row } from '../../app/types'
 import {
   bulkDecisions,
   commitBlocked,
+  commitConfirmation,
   conflictLabel,
   displayValue,
   fetchAllConflicts,
@@ -368,7 +369,7 @@ describe('sendInChunks', () => {
 })
 
 describe('commitBlocked', () => {
-  const clear = { pending: 0, bulkActive: false, fetching: false, committing: false, hasSummary: true }
+  const clear = { pending: 0, bulkActive: false, fetching: false, committing: false, hasSummary: true, listError: false }
 
   it('only an idle screen with a summary may commit', () => {
     expect(commitBlocked(clear)).toBeNull()
@@ -390,6 +391,10 @@ describe('commitBlocked', () => {
     expect(commitBlocked({ ...clear, committing: true })).toBe('Committing…')
   })
 
+  it('a failed list refresh blocks with a retry message', () => {
+    expect(commitBlocked({ ...clear, listError: true })).toBe('The conflicts list could not be refreshed — retry first')
+  })
+
   it('a missing summary blocks', () => {
     expect(commitBlocked({ ...clear, hasSummary: false })).toBe('Waiting for the summary…')
   })
@@ -397,5 +402,29 @@ describe('commitBlocked', () => {
   it('the most specific state wins', () => {
     expect(commitBlocked({ ...clear, pending: 1, bulkActive: true, fetching: true })).toBe('Saving decisions…')
     expect(commitBlocked({ ...clear, pending: 1, bulkActive: true, fetching: true, committing: true })).toBe('Committing…')
+    expect(commitBlocked({ ...clear, listError: true, fetching: true })).toBe('Refreshing conflicts…')
+    expect(commitBlocked({ ...clear, listError: true, bulkActive: true })).toBe('Applying decisions…')
+    expect(commitBlocked({ ...clear, listError: true, committing: true })).toBe('Committing…')
+    expect(commitBlocked({ ...clear, listError: true, hasSummary: false })).toBe('The conflicts list could not be refreshed — retry first')
+  })
+})
+
+describe('commitConfirmation', () => {
+  const stale = 'Decisions changed while the dialog was open — review the summary and commit again.'
+
+  it('commits only when confirmed with no blocking reason', () => {
+    expect(commitConfirmation(true, null)).toEqual({ commit: true })
+  })
+
+  it('a confirmed commit blocked by a busy screen toasts the stale-summary reason', () => {
+    expect(commitConfirmation(true, 'Saving decisions…')).toEqual({
+      commit: false,
+      toast: { title: stale, color: 'warning' },
+    })
+  })
+
+  it('a cancelled or dismissed dialog does not commit and does not toast', () => {
+    expect(commitConfirmation(false, null)).toEqual({ commit: false })
+    expect(commitConfirmation(undefined, 'Saving decisions…')).toEqual({ commit: false })
   })
 })

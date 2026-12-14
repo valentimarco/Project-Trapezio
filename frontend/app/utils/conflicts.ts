@@ -227,6 +227,8 @@ export interface CommitGuardState {
   fetching: boolean
   committing: boolean
   hasSummary: boolean
+  /** The conflicts list refetch failed: the cached summary may be stale. */
+  listError: boolean
 }
 
 /** Why Commit cannot be pressed now, or null when it can. */
@@ -235,8 +237,33 @@ export function commitBlocked(state: CommitGuardState): string | null {
   if (state.pending > 0) return 'Saving decisions…'
   if (state.bulkActive) return 'Applying decisions…'
   if (state.fetching) return 'Refreshing conflicts…'
+  if (state.listError) return 'The conflicts list could not be refreshed — retry first'
   if (!state.hasSummary) return 'Waiting for the summary…'
   return null
+}
+
+export interface CommitConfirmation {
+  commit: boolean
+  toast?: { title: string; color: 'warning' }
+}
+
+/**
+ * What to do after the commit dialog closes: commit only when it was
+ * confirmed AND the screen stayed idle behind it. A confirmed click that
+ * raced a refresh/decision is told why nothing happened.
+ */
+export function commitConfirmation(confirmed: unknown, reason: string | null): CommitConfirmation {
+  if (confirmed !== true) return { commit: false }
+  if (reason) {
+    return {
+      commit: false,
+      toast: {
+        title: 'Decisions changed while the dialog was open — review the summary and commit again.',
+        color: 'warning',
+      },
+    }
+  }
+  return { commit: true }
 }
 
 /**
