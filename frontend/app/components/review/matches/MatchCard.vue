@@ -3,7 +3,6 @@ import { useQuery } from '@pinia/colada'
 import type { Match, MatchSuggestion } from '~/types'
 import { useEntitySearch } from '~/composables/useEntitySearch'
 import { decisionTargetLabel, suggestionLabel, type MatchChoice } from '~/utils/matches'
-import { qk } from '~/utils/queryKeys'
 
 /**
  * One match of Review 2 (wireframe *Review 2*: "UCard · match"): the display
@@ -185,8 +184,13 @@ const needsEntityName = computed(() =>
   !!linkMatchedId.value && !props.match.suggestions.some(s => s.id === linkMatchedId.value),
 )
 
+const ENTITY_NAME_STALE = 5 * 60 * 1000
+
 const { data: linkedEntity } = useQuery<{ name: string }>({
-  key: () => [...qk.imports.matches(props.importId), 'entity', props.match.entity, linkMatchedId.value ?? 'none'],
+  // Entity names live under their own prefix and stay fresh: a match
+  // decision invalidates the matches queries, not every resolved name.
+  key: () => ['entities', props.match.entity, linkMatchedId.value ?? 'none'],
+  staleTime: ENTITY_NAME_STALE,
   enabled: () => needsEntityName.value,
   query: async () => {
     const id = linkMatchedId.value!
