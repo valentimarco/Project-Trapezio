@@ -11,7 +11,6 @@ export interface RulesSaveDeps {
 
 export function useRulesSave(deps: RulesSaveDeps): {
   submit: () => Promise<boolean>
-  onSubmit: () => void
 } {
   let running = false
 
@@ -26,9 +25,5 @@ export function useRulesSave(deps: RulesSaveDeps): {
     }
   }
 
-  function onSubmit(): void {
-    void submit()
-  }
-
-  return { submit, onSubmit }
+  return { submit }
 }

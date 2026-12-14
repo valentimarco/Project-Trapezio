@@ -117,9 +117,18 @@ describe('mock db', () => {
     expect(db.settings.agency_email).toBe('fatture@agency.example')
   })
 
-  it('loadDb falls back to the default seed on a structurally wrong payload', () => {
-    localStorage.setItem('gyver.mock.db.v1', JSON.stringify({ v: 1, db: { scenarios: {} } }))
+  it('loadDb falls back to the default seed on a structurally wrong payload at the current version', () => {
+    localStorage.setItem('gyver.mock.db.v1', JSON.stringify({ v: 2, db: { scenarios: {} } }))
     expect(loadDb().settings.agency_email).toBe('fatture@agency.example')
+  })
+
+  it('loadDb ignores an old-version (v1) payload even when structurally valid', () => {
+    const old = defaultSeed()
+    old.settings.agency_email = 'old@agency.example'
+    localStorage.setItem('gyver.mock.db.v1', JSON.stringify({ v: 1, db: old }))
+    const db = loadDb()
+    expect(db.settings.agency_email).toBe('fatture@agency.example')
+    expect(Object.keys(db.scenarios)).toHaveLength(6)
   })
 
   it('resetDb restores the seed and persists it', () => {

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { useQuery } from '@pinia/colada'
 import type { Client } from '~/types'
-import { needsRules } from '~/utils/report'
+import { needsRules, newClientsNeedingRules } from '~/utils/report'
 import { qk } from '~/utils/queryKeys'
 
 /**
@@ -42,7 +42,7 @@ const { data: clients, isPending } = useQuery<Client[]>({
   },
 })
 
-const needing = computed(() => (clients.value ?? []).filter(needsRules))
+const needing = computed(() => newClientsNeedingRules(ids.value, (clients.value ?? []).filter(needsRules)))
 /** Created ids beyond MAX_FETCH: they were not loaded, but they are new too. */
 const unfetched = computed(() => Math.max(0, props.clientIds.length - ids.value.length))
 const total = computed(() => needing.value.length + unfetched.value)

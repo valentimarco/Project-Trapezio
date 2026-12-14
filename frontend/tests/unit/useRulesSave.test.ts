@@ -9,20 +9,17 @@ import { useRulesSave } from '../../app/composables/useRulesSave'
 describe('useRulesSave', () => {
   it('does not call save when the draft cannot be saved', async () => {
     const save = vi.fn(async () => {})
-    let canSave = false
-    const { submit, onSubmit } = useRulesSave({ canSave: () => canSave, save })
+    const canSave = false
+    const { submit } = useRulesSave({ canSave: () => canSave, save })
     expect(await submit()).toBe(false)
-    onSubmit()
-    await Promise.resolve()
     expect(save).not.toHaveBeenCalled()
   })
 
-  it('calls save exactly once when the draft can be saved', async () => {
+  it('calls save once per submit, so two submits call it twice', async () => {
     const save = vi.fn(async () => {})
-    const { submit, onSubmit } = useRulesSave({ canSave: () => true, save })
+    const { submit } = useRulesSave({ canSave: () => true, save })
     expect(await submit()).toBe(true)
-    onSubmit()
-    await Promise.resolve()
+    expect(await submit()).toBe(true)
     expect(save).toHaveBeenCalledTimes(2)
   })
 
