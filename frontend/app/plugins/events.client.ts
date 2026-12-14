@@ -4,7 +4,7 @@ import { watch } from 'vue'
 import { useEventsStore } from '../stores/events'
 import type { EventAction } from '../utils/eventRouting'
 import { qk } from '../utils/queryKeys'
-import type { ImportJob } from '~/types'
+import type { ImportJob, ImportList, ImportListItem } from '~/types'
 
 /**
  * The app side of the event stream: opens the one global connection once
@@ -27,13 +27,26 @@ export default defineNuxtPlugin((nuxtApp) => {
       if ('invalidate' in action) {
         queryCache.invalidateQueries({ key: action.invalidate as EntryKey })
       } else if ('patchImport' in action) {
-        // Patch the counters into the cached import; when nothing is
-        // cached yet the next fetch will be fresher than this event.
-        const key = qk.imports.one(action.patchImport.id)
-        const current = queryCache.getQueryData<ImportJob>(key)
-        if (current) {
-          queryCache.setQueryData(key, { ...current, ...action.patchImport.counters })
-        }
+        // Patch the counters into the cached import; the list pages cached
+        // under the same ['imports'] prefix get the fields they carry, so
+        // their rows move live too (the one(id) entry matches the same
+        // filter and is patched by the same pass).
+        const { id, counters } = action.patchImport
+        queryCache.setQueriesData<ImportJob | ImportList | undefined>({ key: qk.imports.all }, (previous) => {
+          if (!previous) return previous
+          if ('items' in previous) {
+            const patch: Partial<ImportListItem> = {}
+            if ('processed_rows' in counters) patch.processed_rows = counters.processed_rows
+            if ('committed_records' in counters) patch.committed_records = counters.committed_records
+            if ('total_records' in counters) patch.total_records = counters.total_records
+            return {
+              ...previous,
+              items: previous.items.map(it => it.id === id ? { ...it, ...patch } : it),
+            }
+          }
+          if (previous.id === id) return { ...previous, ...counters }
+          return previous
+        })
       } else if ('toast' in action) {
         toast.add({
           title: action.toast.title,

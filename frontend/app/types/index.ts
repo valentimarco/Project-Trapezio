@@ -11,6 +11,7 @@ type BillingSchemas = import('~/types/billing').components['schemas']
 // ------------------------------------------------------------- openapi.yaml
 export type ImportJob = ApiSchemas['Import']
 export type ImportListItem = ApiSchemas['ImportListItem']
+export type ImportList = ApiSchemas['ImportList']
 export type ImportStatus = ApiSchemas['ImportStatus']
 export type PlanSheet = ApiSchemas['PlanSheet']
 export type SheetPlan = ApiSchemas['SheetPlan']
