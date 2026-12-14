@@ -23,6 +23,3 @@ logs
 .env.*
 !.env.example
 
-# Generated API types (bun run gen:api)
-app/types/api.d.ts
-app/types/billing.d.ts
