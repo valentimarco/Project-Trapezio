@@ -64,6 +64,10 @@ export function sourceOverflow(
 ): { label: string; hidden: number; to: string }[] {
   const out: { label: string; hidden: number; to: string }[] = []
   for (const source of sources) {
+    // The clients list's total is unfiltered (all clients), so only the
+    // dashboard's knownTotal can size the "needs rules" overflow; without it
+    // the line is hidden rather than subtracting filtered rows from a total.
+    if (source.key === 'clients' && typeof source.knownTotal !== 'number') continue
     const total = source.knownTotal ?? source.total
     if (typeof total !== 'number' || !Number.isFinite(total)) continue
     if (total <= source.loaded) continue

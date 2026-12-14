@@ -378,7 +378,10 @@ describe('sourceOverflow', () => {
     ])
   })
 
-  it('falls back to the list total when knownTotal is absent', () => {
+  it('hides the clients overflow line when knownTotal is absent', () => {
+    // The clients list total is unfiltered (all clients); subtracting the
+    // filtered rows would report nonsense, so only the dashboard count can
+    // produce the overflow line.
     expect(sourceOverflow([
       {
         key: 'clients',
@@ -388,8 +391,14 @@ describe('sourceOverflow', () => {
         knownTotal: undefined,
         to: '/clients?rules_missing=true',
       },
+    ])).toEqual([])
+  })
+
+  it('other sources still fall back to their list total', () => {
+    expect(sourceOverflow([
+      { key: 'blocked', label: 'blocked invoices', loaded: 20, total: 32, to: '/invoices?tab=blocked' },
     ])).toEqual([
-      { label: 'clients without rules', hidden: 2, to: '/clients?rules_missing=true' },
+      { label: 'blocked invoices', hidden: 12, to: '/invoices?tab=blocked' },
     ])
   })
 })
