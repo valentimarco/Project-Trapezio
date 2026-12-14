@@ -78,6 +78,7 @@ function validate(): boolean {
 }
 
 async function save(): Promise<void> {
+  if (saving.value) return
   const candidate = props.candidate
   if (!candidate || !validate()) return
 

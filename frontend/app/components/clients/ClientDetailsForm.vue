@@ -62,6 +62,7 @@ function normalizeFee(): void {
 }
 
 async function save(): Promise<void> {
+  if (saving.value) return
   errors.value = {}
 
   const name = state.name.trim()
