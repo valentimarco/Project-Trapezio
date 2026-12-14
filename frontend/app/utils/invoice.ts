@@ -270,6 +270,36 @@ export function patchInput(
   return { value: patch }
 }
 
+/**
+ * Merges a fresh invoice response into the Notes & PO form without wiping
+ * what the user is typing. A field is dirty when its form value differs
+ * from the value it was last seeded from: a dirty field keeps the user's
+ * text, an untouched field adopts the incoming server value, and the seeded
+ * baseline always moves to the incoming value (so a later refetch of the
+ * same server state still keeps the typed text). Null incoming values mean
+ * an empty field.
+ */
+export function mergeNotesPoSeed(
+  state: { notes: string; po_number: string },
+  seeded: { notes: string; po_number: string },
+  incoming: { notes: string | null; po_number: string | null },
+): {
+  values: { notes: string; po_number: string }
+  seeded: { notes: string; po_number: string }
+} {
+  const nextSeeded = {
+    notes: incoming.notes ?? '',
+    po_number: incoming.po_number ?? '',
+  }
+  return {
+    values: {
+      notes: state.notes !== seeded.notes ? state.notes : nextSeeded.notes,
+      po_number: state.po_number !== seeded.po_number ? state.po_number : nextSeeded.po_number,
+    },
+    seeded: nextSeeded,
+  }
+}
+
 /** The Send confirmation. The courtesy copies are the backend's `delivery.cc`. */
 export function sendConfirmText(
   settings: Pick<Settings, 'agency_email'> | null | undefined,

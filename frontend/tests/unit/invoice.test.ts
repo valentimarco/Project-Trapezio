@@ -8,6 +8,7 @@ import {
   fillPayload,
   INVOICE_POLL_MAX_MS,
   invoiceActions,
+  mergeNotesPoSeed,
   missingInputKind,
   patchInput,
   pollExpired,
@@ -473,6 +474,70 @@ describe('chargeFormSeed', () => {
       description: 'Additional consulting',
       amount: '',
       audit_reason: '',
+    })
+  })
+})
+
+describe('mergeNotesPoSeed', () => {
+  it('leaves state and seeded untouched when incoming equals seeded', () => {
+    const state = { notes: 'Hello', po_number: 'PO-1' }
+    const seeded = { notes: 'Hello', po_number: 'PO-1' }
+    expect(mergeNotesPoSeed(state, seeded, { notes: 'Hello', po_number: 'PO-1' })).toEqual({
+      values: { notes: 'Hello', po_number: 'PO-1' },
+      seeded: { notes: 'Hello', po_number: 'PO-1' },
+    })
+    // A dirty field also survives a refetch that carries the old seeded values.
+    expect(mergeNotesPoSeed(
+      { notes: 'Typing…', po_number: 'PO-1' },
+      seeded,
+      { notes: 'Hello', po_number: 'PO-1' },
+    )).toEqual({
+      values: { notes: 'Typing…', po_number: 'PO-1' },
+      seeded: { notes: 'Hello', po_number: 'PO-1' },
+    })
+  })
+
+  it('adopts a changed incoming value in an untouched field', () => {
+    expect(mergeNotesPoSeed(
+      { notes: 'Hello', po_number: 'PO-1' },
+      { notes: 'Hello', po_number: 'PO-1' },
+      { notes: 'Server note', po_number: 'PO-2' },
+    )).toEqual({
+      values: { notes: 'Server note', po_number: 'PO-2' },
+      seeded: { notes: 'Server note', po_number: 'PO-2' },
+    })
+  })
+
+  it('keeps a dirty field while moving its seeded baseline to the incoming value', () => {
+    expect(mergeNotesPoSeed(
+      { notes: 'My unsaved note', po_number: 'PO-1' },
+      { notes: 'Hello', po_number: 'PO-1' },
+      { notes: 'Server changed it', po_number: 'PO-2' },
+    )).toEqual({
+      values: { notes: 'My unsaved note', po_number: 'PO-2' },
+      seeded: { notes: 'Server changed it', po_number: 'PO-2' },
+    })
+  })
+
+  it('maps null incoming values to empty strings', () => {
+    expect(mergeNotesPoSeed(
+      { notes: 'Hello', po_number: 'PO-1' },
+      { notes: 'Hello', po_number: 'PO-1' },
+      { notes: null, po_number: null },
+    )).toEqual({
+      values: { notes: '', po_number: '' },
+      seeded: { notes: '', po_number: '' },
+    })
+  })
+
+  it('keeps both dirty fields when incoming changes both', () => {
+    expect(mergeNotesPoSeed(
+      { notes: 'My note', po_number: 'My PO' },
+      { notes: 'Old note', po_number: 'Old PO' },
+      { notes: 'Server note', po_number: 'Server PO' },
+    )).toEqual({
+      values: { notes: 'My note', po_number: 'My PO' },
+      seeded: { notes: 'Server note', po_number: 'Server PO' },
     })
   })
 })

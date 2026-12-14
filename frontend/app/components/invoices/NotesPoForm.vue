@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { Invoice } from '~/types'
 import { ApiError } from '~/utils/apiError'
-import { patchInput } from '~/utils/invoice'
+import { mergeNotesPoSeed, patchInput } from '~/utils/invoice'
 import { useInvoiceActionError, useInvoiceWrite } from '~/composables/useInvoiceEditor'
 
 /**
@@ -20,22 +20,36 @@ const reportError = useInvoiceActionError(() => props.invoice.id)
 const toast = useToast()
 
 const form = reactive({ notes: '', po_number: '', audit_reason: '' })
+const seeded = ref({ notes: '', po_number: '' })
 const errors = ref<Record<string, string>>({})
 const saving = ref(false)
 
-function seedFields(): void {
-  form.notes = props.invoice.notes ?? ''
-  form.po_number = props.invoice.po_number ?? ''
+function seedFrom(notes: string | null, poNumber: string | null): void {
+  const next = { notes: notes ?? '', po_number: poNumber ?? '' }
+  form.notes = next.notes
+  form.po_number = next.po_number
+  seeded.value = { ...next }
+}
+
+function mergeIncoming(): void {
+  const merged = mergeNotesPoSeed(
+    { notes: form.notes, po_number: form.po_number },
+    seeded.value,
+    { notes: props.invoice.notes, po_number: props.invoice.po_number },
+  )
+  form.notes = merged.values.notes
+  form.po_number = merged.values.po_number
+  seeded.value = merged.seeded
 }
 
 watch(() => props.invoice.id, () => {
-  seedFields()
+  seedFrom(props.invoice.notes, props.invoice.po_number)
   form.audit_reason = ''
   errors.value = {}
 }, { immediate: true })
 
-watch(() => [props.invoice.notes, props.invoice.po_number], () => {
-  seedFields()
+watch([() => props.invoice.notes, () => props.invoice.po_number], () => {
+  mergeIncoming()
 })
 
 async function save(): Promise<void> {
@@ -60,7 +74,7 @@ async function save(): Promise<void> {
     }))
     writeInvoice(updated)
     form.audit_reason = ''
-    seedFields()
+    seedFrom(updated.notes, updated.po_number)
     toast.add({ title: 'Saved', color: 'success' })
   } catch (err) {
     if (err instanceof ApiError) {
