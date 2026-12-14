@@ -9,7 +9,9 @@ import { routeEvent, type EventAction, type GyverEvent, type WireNotification } 
  *
  * - the last notification id is persisted, and reconnects ask the server
  *   to resume after it (`?last_event_id=`) — a browser `EventSource`
- *   cannot send the header on its first connect;
+ *   cannot send the header on its first connect. A first visit seeds
+ *   the id from the newest inbox notification, so the stored backlog
+ *   arrives as hydration, not a flood of toasts;
  * - a notification with an id ≤ the persisted one is a replay: it is
  *   hydration (invalidations, stage history) and never toasts;
  * - routing is pure (`routeEvent`); this store decides replay and
@@ -28,11 +30,47 @@ function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null
 }
 
+/** Reads the persisted id; null when storage is blocked (SecurityError) or empty. */
+function readLastSeenId(): string | null {
+  try {
+    return localStorage.getItem(LS_KEY)
+  } catch {
+    return null // storage blocked: run without the id
+  }
+}
+
+/** Persists the id; when storage cannot be written it lives in memory only. */
+function persistLastSeenId(id: string) {
+  try {
+    localStorage.setItem(LS_KEY, id)
+  } catch {
+    // QuotaExceededError and friends: the ref still holds the id.
+  }
+}
+
+/**
+ * The newest notification id (the inbox is newest-first, so one item is
+ * enough) for a first visit: the stream can then resume after it, and the
+ * stored backlog is hydrated instead of toasted. Offline, blocked or a
+ * bad response → null: connect without an id and accept the replay.
+ */
+async function seedLastEventId(fetchFn: typeof fetch, base: string): Promise<string | null> {
+  try {
+    const res = await fetchFn(`${base}/notifications?limit=1`)
+    if (!res.ok) return null
+    const body = (await res.json()) as { items?: { id?: unknown }[] }
+    const id = body.items?.[0]?.id
+    return typeof id === 'string' ? id : null
+  } catch {
+    return null
+  }
+}
+
 export const useEventsStore = defineStore('events', () => {
   /** SSE state; the browser retries a dropped stream itself. */
   const connection = ref<ConnectionState>('connecting')
   /** Last notification id seen (UUIDv7: a plain string compare orders by time); persisted. */
-  const lastSeenId = ref<string | null>(localStorage.getItem(LS_KEY))
+  const lastSeenId = ref<string | null>(readLastSeenId())
   /** import_job_id → its stage events, oldest first (internal, reactive). */
   const stageEventsByImport = ref<Record<string, StageEvent[]>>({})
 
@@ -40,6 +78,7 @@ export const useEventsStore = defineStore('events', () => {
   const actionListeners = new Set<(actions: EventAction[], e: GyverEvent, replay: boolean) => void>()
 
   let source: EventSource | null = null
+  let connecting = false
   let warnedBadFrame = false
 
   function warnBadFrame(detail: string) {
@@ -75,9 +114,12 @@ export const useEventsStore = defineStore('events', () => {
     let replay = false
     if (e.type === 'notification') {
       replay = opts.live !== true && lastSeenId.value !== null && e.id <= lastSeenId.value
-      if (lastSeenId.value === null || e.id > lastSeenId.value) {
+      // Only real stream frames move the persisted id: `live` events come
+      // from the mock layer with scripted ids that could sort above the
+      // server's UUIDv7s and poison every later replay check.
+      if (opts.live !== true && (lastSeenId.value === null || e.id > lastSeenId.value)) {
         lastSeenId.value = e.id
-        localStorage.setItem(LS_KEY, e.id)
+        persistLastSeenId(e.id)
       }
       if (e.data.kind === 'gyver_stage') recordStageEvent(e.data)
     }
@@ -139,30 +181,48 @@ export const useEventsStore = defineStore('events', () => {
   }
 
   /**
-   * Opens the global `/events` stream. Idempotent while a connection
-   * exists. `factory` replaces `new EventSource` (tests, and nothing
-   * else); without one there is nothing to open in an environment that
-   * has no native `EventSource`.
+   * Opens the global `/events` stream. Idempotent: a second call is a
+   * no-op while a connection exists — and while a first visit is still
+   * probing the inbox for its newest id. `factory` replaces
+   * `new EventSource` and `fetchFn` replaces `fetch` (tests, and nothing
+   * else); without a factory there is nothing to open in an environment
+   * that has no native `EventSource`.
    */
-  function connect(factory?: (url: string) => EventSource) {
-    if (source) return
-    const base = useRuntimeConfig().public.apiUrl
-    const last = lastSeenId.value
-    const url = `${base}/events${last ? `?last_event_id=${encodeURIComponent(last)}` : ''}`
+  async function connect(factory?: (url: string) => EventSource, fetchFn: typeof fetch = fetch) {
+    if (source || connecting) return
+    // Set before the first await: a connect arriving during the probe no-ops.
+    connecting = true
     connection.value = 'connecting'
-    const src = factory
-      ? factory(url)
-      : typeof EventSource === 'undefined' ? null : new EventSource(url)
-    if (!src) return
-    source = src
+    try {
+      const base = useRuntimeConfig().public.apiUrl
+      // First visit (no stored id): seed from the newest notification so
+      // the server resumes after it instead of replaying the whole
+      // backlog at us as fresh toasts.
+      if (lastSeenId.value === null) {
+        const seeded = await seedLastEventId(fetchFn, base)
+        if (seeded) {
+          lastSeenId.value = seeded
+          persistLastSeenId(seeded)
+        }
+      }
+      const last = lastSeenId.value
+      const url = `${base}/events${last ? `?last_event_id=${encodeURIComponent(last)}` : ''}`
+      const src = factory
+        ? factory(url)
+        : typeof EventSource === 'undefined' ? null : new EventSource(url)
+      if (!src) return
+      source = src
 
-    src.onopen = () => { connection.value = 'live' }
-    // The browser retries with `Last-Event-ID` on its own; the missed
-    // events come back as fresh ones and toast normally.
-    src.onerror = () => { connection.value = 'reconnecting' }
-    src.addEventListener('notification', ev => handleFrame('notification', ev))
-    src.addEventListener('progress', ev => handleFrame('progress', ev))
-    src.addEventListener('changed', ev => handleFrame('changed', ev))
+      src.onopen = () => { connection.value = 'live' }
+      // The browser retries with `Last-Event-ID` on its own; the missed
+      // events come back as fresh ones and toast normally.
+      src.onerror = () => { connection.value = 'reconnecting' }
+      src.addEventListener('notification', ev => handleFrame('notification', ev))
+      src.addEventListener('progress', ev => handleFrame('progress', ev))
+      src.addEventListener('changed', ev => handleFrame('changed', ev))
+    } finally {
+      connecting = false
+    }
   }
 
   return {
