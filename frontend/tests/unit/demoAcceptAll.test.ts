@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { Match } from '../../app/types'
-import { pickDemoChoice } from '../../app/utils/demoAcceptAll'
+import type { ConflictWithOwner } from '../../app/types'
+import { demoConflictDecisions, pickDemoChoice } from '../../app/utils/demoAcceptAll'
 
 // TODO(demo): delete with app/utils/demoAcceptAll.ts.
 
@@ -35,5 +36,24 @@ describe('pickDemoChoice', () => {
 
   it('returns null when nothing can be picked', () => {
     expect(pickDemoChoice(match([]), [], () => 0.5)).toBeNull()
+  })
+})
+
+describe('demoConflictDecisions', () => {
+  const c = (over: Record<string, unknown>) => ({ id: 'c', kind: 'db_vs_file', decision: 'take_file', options: null, chosen_value: null, ...over }) as unknown as ConflictWithOwner
+
+  it('takes the file side of every db-vs-file conflict', () => {
+    const out = demoConflictDecisions([c({ id: 'a' }), c({ id: 'b', decision: 'keep_db' })])
+    expect(out).toEqual([
+      { conflict_id: 'a', decision: 'take_file' },
+      { conflict_id: 'b', decision: 'take_file' },
+    ])
+  })
+
+  it('picks a random option for every within-file conflict, even a preselected one, and skips empty ones', () => {
+    const options = [{ value: 'x', rows: '' }, { value: 'y', rows: '' }]
+    const within = (id: string, over: Record<string, unknown> = {}) => c({ id, kind: 'within_file', decision: null, options, ...over })
+    const out = demoConflictDecisions([within('w1', { chosen_value: 'x' }), within('w2', { options: [] })], () => 0.99)
+    expect(out).toEqual([{ conflict_id: 'w1', chosen_value: 'y' }])
   })
 })

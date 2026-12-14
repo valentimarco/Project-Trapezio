@@ -61,7 +61,6 @@ function pick(value: unknown): void {
   <div class="space-y-2" :data-conflict-id="conflict.id">
     <div class="flex flex-wrap items-center gap-2">
       <span class="text-sm font-medium">{{ label }}</span>
-      <UBadge color="neutral" variant="subtle" label="within file" />
       <span v-if="pending" class="text-muted text-xs">Saving…</span>
     </div>
 

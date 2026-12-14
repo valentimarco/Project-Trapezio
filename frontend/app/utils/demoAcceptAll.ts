@@ -1,4 +1,4 @@
-import type { Match } from '~/types'
+import type { ConflictDecisionInput, ConflictWithOwner, Match } from '~/types'
 import type { MatchChoice } from '~/utils/matches'
 
 /**
@@ -30,4 +30,28 @@ export function pickDemoChoice(
 
   if (!options.length) return null
   return options[Math.min(options.length - 1, Math.floor(random() * options.length))] ?? null
+}
+
+/**
+ * TODO(demo): DELETE with the "Accept all (demo)" button of the conflicts
+ * review. One decision per conflict: the file side of every db-vs-file
+ * conflict, and a random option of every within-file conflict (the server
+ * preselects one, so "nothing chosen" is not the case to wait for).
+ */
+export function demoConflictDecisions(
+  conflicts: ConflictWithOwner[],
+  random: () => number = Math.random,
+): ConflictDecisionInput[] {
+  const inputs: ConflictDecisionInput[] = []
+  for (const conflict of conflicts) {
+    if (conflict.kind === 'db_vs_file') {
+      inputs.push({ conflict_id: conflict.id, decision: 'take_file' })
+      continue
+    }
+    const options = conflict.options ?? []
+    if (!options.length) continue
+    const option = options[Math.min(options.length - 1, Math.floor(random() * options.length))]
+    if (option) inputs.push({ conflict_id: conflict.id, chosen_value: option.value })
+  }
+  return inputs
 }

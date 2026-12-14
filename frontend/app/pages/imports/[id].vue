@@ -152,6 +152,13 @@ const { cancel, remove } = useImportActions(importId, () => job.value?.file_name
 
           <LiveCounters :job="job" />
 
+          <!-- The pipeline above and the human-in-the-loop stage below are two
+               separate areas: a rule and room between them. -->
+          <div
+            v-if="review === 'plan' || review === 'matches' || review === 'conflicts'"
+            class="border-default -mx-4 border-t pt-6 sm:-mx-6"
+          />
+
           <PlanReview
             v-if="review === 'plan'"
             :import-id="importId"

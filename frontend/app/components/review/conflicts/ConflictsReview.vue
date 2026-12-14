@@ -5,12 +5,11 @@ let openingCommit = false
 
 <script setup lang="ts">
 import { useQuery, useQueryCache, type EntryKey } from '@pinia/colada'
-import type { AccordionItem, TabsItem, ToggleGroupItem } from '@nuxt/ui'
+import type { AccordionItem, TabsItem } from '@nuxt/ui'
 import { CommitModal } from '#components'
 import type {
   ConflictDecisionInput,
   ConflictEntity,
-  ConflictKind,
   ConflictWithOwner,
   Match,
   MatchEntity,
@@ -20,6 +19,7 @@ import { useActionError } from '~/composables/useActionError'
 import { forgetRowLookup } from '~/composables/useRowLookup'
 import { ApiError } from '~/utils/apiError'
 import { runBulkDecisions } from '~/utils/bulkDecisions'
+import { demoConflictDecisions } from '~/utils/demoAcceptAll' // TODO(demo): remove
 import {
   commitBlocked,
   commitConfirmation,
@@ -37,8 +37,8 @@ import { qk } from '~/utils/queryKeys'
  * commit is decided.
  *
  * The summary and the conflicts come from `GET /imports/{id}/conflicts`,
- * paged at 200 and filtered by entity + kind (`?entity=&kind=`), grouped by
- * field. A pick is one `PUT` and then the whole conflicts prefix and the
+ * paged at 200 and filtered by entity (`?entity=`), grouped by field; both
+ * kinds (`db_vs_file`, `within_file`) are always listed together. A pick is one `PUT` and then the whole conflicts prefix and the
  * import are invalidated: a pick can add or remove conflicts and change the
  * blocked records.
  *
@@ -104,7 +104,7 @@ const onActionError = useActionError(() => props.importId)
 const route = useRoute()
 const router = useRouter()
 
-// -- Entity + kind filters, mirrored in the route query -------------------
+// -- Entity filter, mirrored in the route query ---------------------------
 function firstString(value: unknown): string | undefined {
   if (Array.isArray(value)) return typeof value[0] === 'string' ? value[0] : undefined
   return typeof value === 'string' ? value : undefined
@@ -115,13 +115,7 @@ function normalizeEntity(value: unknown): ConflictEntity {
   return ENTITY_VALUES.includes(text as ConflictEntity) ? text as ConflictEntity : 'client'
 }
 
-function normalizeKind(value: unknown): 'all' | ConflictKind {
-  const text = firstString(value)
-  return text === 'db_vs_file' || text === 'within_file' ? text : 'all'
-}
-
 const activeEntity = ref<ConflictEntity>(normalizeEntity(route.query.entity))
-const activeKind = ref<'all' | ConflictKind>(normalizeKind(route.query.kind))
 const page = ref(1)
 
 const entity = computed({
@@ -129,14 +123,9 @@ const entity = computed({
   set: (value: string | number) => { activeEntity.value = String(value) as ConflictEntity },
 })
 
-const kind = computed({
-  get: () => activeKind.value,
-  set: (value: string | number) => { activeKind.value = String(value) as 'all' | ConflictKind },
-})
-
-watch([entity, kind], () => {
+watch(entity, () => {
   page.value = 1
-  router.replace({ query: { ...route.query, entity: entity.value, kind: kind.value } })
+  router.replace({ query: { ...route.query, entity: entity.value } })
 })
 
 watch(() => route.query.entity, (value) => {
@@ -144,27 +133,25 @@ watch(() => route.query.entity, (value) => {
   if (next !== activeEntity.value) activeEntity.value = next
 })
 
-watch(() => route.query.kind, (value) => {
-  const next = normalizeKind(value)
-  if (next !== activeKind.value) activeKind.value = next
-})
-
 // -- Conflicts list + summary --------------------------------------------
 const { data: listData, error: listError, isPending: listPending, isLoading: listLoading } = useQuery<ConflictListPage, ApiError>({
-  key: () => [...qk.imports.conflicts(props.importId), 'list', entity.value, kind.value, page.value],
+  key: () => [...qk.imports.conflicts(props.importId), 'list', entity.value, page.value],
   query: async () => {
-    const query: { entity: ConflictEntity; kind?: ConflictKind; limit: number; offset: number } = {
+    const query: { entity: ConflictEntity; limit: number; offset: number } = {
       entity: entity.value,
       limit: PAGE_SIZE,
       offset: (page.value - 1) * PAGE_SIZE,
     }
-    if (kind.value !== 'all') query.kind = kind.value
     const data = await unwrap(billing.GET('/imports/{id}/conflicts', {
       params: { path: { id: props.importId }, query },
     }))
     return data as unknown as ConflictListPage
   },
 })
+
+const blockedTotal = computed(() =>
+  (summary.value?.blocked ?? []).reduce((sum, reason) => sum + reason.count, 0),
+)
 
 const items = computed(() => listData.value?.items ?? [])
 const total = computed(() => listData.value?.total ?? 0)
@@ -224,12 +211,6 @@ const entityTabs = computed<TabsItem[]>(() => ENTITIES.map((item) => {
         },
   }
 }))
-
-const kindItems: ToggleGroupItem[] = [
-  { label: 'All', value: 'all' },
-  { label: 'DB vs file', value: 'db_vs_file' },
-  { label: 'Within file', value: 'within_file' },
-]
 
 // -- Sheet names: every plan page, reusing Review 1's cache when it has them
 const { data: sheetNames } = useQuery<Record<number, string>, ApiError>({
@@ -318,8 +299,8 @@ const accordionItems = computed<AccordionItem[]>(() =>
 const openGroups = ref<string[]>([])
 let openFor = ''
 
-watch([entity, kind, groups], ([activeEntityValue, activeKindValue, currentGroups]) => {
-  const signature = `${activeEntityValue}|${activeKindValue}`
+watch([entity, groups], ([activeEntityValue, currentGroups]) => {
+  const signature = activeEntityValue
   if (!currentGroups.length) {
     openFor = ''
     openGroups.value = []
@@ -441,6 +422,51 @@ async function runBulk(
   }
 }
 
+// -- TODO(demo): DELETE this block, the button below and demoConflictDecisions
+// in utils/demoAcceptAll.ts. Accepts the file side of every db-vs-file
+// conflict and picks a random option for every within-file conflict, across
+// every entity and page, in PUTs of 500.
+const acceptAllPending = ref(false)
+
+async function acceptAllDemo(): Promise<void> {
+  if (acceptAllPending.value) return
+  acceptAllPending.value = true
+  try {
+    const all: ConflictWithOwner[] = []
+    for (const target of ENTITIES) {
+      let offset = 0
+      for (let guard = 0; guard < 100; guard++) {
+        const data = await unwrap(billing.GET('/imports/{id}/conflicts', {
+          params: { path: { id: props.importId }, query: { entity: target.value, limit: PAGE_SIZE, offset } },
+        }))
+        const batch = data.items as ConflictWithOwner[]
+        all.push(...batch)
+        offset += batch.length
+        if (batch.length === 0 || offset >= data.total) break
+      }
+    }
+
+    const inputs = demoConflictDecisions(all)
+    if (!inputs.length) {
+      toast.add({ title: 'Nothing left to accept', color: 'warning' })
+      return
+    }
+    for (let from = 0; from < inputs.length; from += 500) {
+      await sendDecisions(inputs.slice(from, from + 500))
+    }
+    toast.add({ title: `Accepted ${inputs.length} conflicts`, color: 'success' })
+    refresh()
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 422) {
+      toast.add({ title: 'Some decisions were rejected', description: error.ui.list.join(' · ') || error.ui.message, color: 'error' })
+    } else {
+      onActionError(error)
+    }
+  } finally {
+    acceptAllPending.value = false
+  }
+}
+
 function retryConflicts(): void {
   queryCache.invalidateQueries({ key: qk.imports.conflicts(props.importId) as EntryKey })
 }
@@ -516,11 +542,32 @@ async function openCommit(): Promise<void> {
 
 <template>
   <div class="space-y-4">
-    <SummaryCards v-if="summary" :summary="summary" />
+    <div class="flex flex-wrap items-center gap-3">
+      <div class="min-w-0 flex-1">
+        <h1 class="text-xl font-semibold">
+          Review: Conflicts
+        </h1>
+        <p v-if="summary" class="text-muted text-sm">
+          {{ summary.to_create }} to create · {{ summary.to_update }} to update ·
+          {{ summary.not_imported }} not imported · {{ summary.already_invoiced }} already invoiced ·
+          {{ blockedTotal }} blocked
+        </p>
+      </div>
+      <div class="ms-auto flex flex-wrap items-center gap-2">
+        <!-- TODO(demo): remove this button with acceptAllDemo -->
+        <UButton
+          color="warning"
+          variant="soft"
+          icon="i-lucide-shuffle"
+          label="Accept all (demo)"
+          :loading="acceptAllPending"
+          @click="acceptAllDemo()"
+        />
+      </div>
+    </div>
 
     <div class="flex flex-wrap items-center gap-3">
       <UTabs v-model="entity" :items="entityTabs" variant="link" :content="false" />
-      <UToggleGroup v-model="kind" :items="kindItems" />
       <span v-if="total > items.length" class="text-muted ms-auto text-sm">
         Showing {{ items.length }} of {{ total }}
       </span>
