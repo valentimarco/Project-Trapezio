@@ -3,7 +3,7 @@ import { Editor } from '@tiptap/core'
 import { TextSelection } from '@tiptap/pm/state'
 import StarterKit from '@tiptap/starter-kit'
 import { serializeFields } from '../../app/utils/templateHtml'
-import { templateExtensions } from '../../app/utils/templateEditor'
+import { safeImageUrl, templateExtensions } from '../../app/utils/templateEditor'
 
 function createEditor(content: string): Editor {
   return new Editor({
@@ -40,6 +40,24 @@ function childTypes(editor: Editor): string[] {
 function leadingChildTypes(editor: Editor, count: number): string[] {
   return childTypes(editor).slice(0, count)
 }
+
+describe('safeImageUrl', () => {
+  it('accepts trimmed http and https URLs', () => {
+    expect(safeImageUrl('https://cdn.example.com/logo.png')).toBe('https://cdn.example.com/logo.png')
+    expect(safeImageUrl('  http://example.com/a.png  ')).toBe('http://example.com/a.png')
+  })
+
+  it('rejects every other scheme, relative and blank input', () => {
+    expect(safeImageUrl('javascript:alert(1)')).toBeNull()
+    expect(safeImageUrl('file:///etc/passwd')).toBeNull()
+    expect(safeImageUrl('data:image/png;base64,iVBORw0KGgo=')).toBeNull()
+    expect(safeImageUrl('/images/logo.png')).toBeNull()
+    expect(safeImageUrl('example.com/logo.png')).toBeNull()
+    expect(safeImageUrl('')).toBeNull()
+    expect(safeImageUrl('   ')).toBeNull()
+    expect(safeImageUrl('https://')).toBeNull()
+  })
+})
 
 describe('templateExtensions image round-trip', () => {
   it('keeps a data URL image through serializeFields and a fresh editor', () => {

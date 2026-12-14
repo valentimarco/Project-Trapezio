@@ -5,7 +5,7 @@ import type { Editor } from '@tiptap/vue-3'
 import type { CatalogField, InvoiceTemplate, TemplateField } from '~/types'
 import { ApiError } from '~/utils/apiError'
 import { qk } from '~/utils/queryKeys'
-import { insertField, TEMPLATE_IMAGE_OPTIONS, templateExtensions } from '~/utils/templateEditor'
+import { insertField, safeImageUrl, TEMPLATE_IMAGE_OPTIONS, templateExtensions } from '~/utils/templateEditor'
 import { applySaved, isTemplateDirty, seedBaseline, type TemplateBaseline } from '~/utils/templateDraft'
 import {
   mentionItems,
@@ -229,9 +229,14 @@ const customHandlers = {
   imageUrl: {
     canExecute: () => true,
     execute: (editor: Editor) => {
-      const src = window.prompt('Image URL')
-      if (src) return editor.chain().focus().setImage({ src })
-      return editor.chain().focus()
+      const raw = window.prompt('Image URL')
+      if (raw === null) return editor.chain().focus()
+      const src = safeImageUrl(raw)
+      if (!src) {
+        toast.add({ title: 'Only http(s) image URLs are allowed; upload the file instead', color: 'error' })
+        return editor.chain().focus()
+      }
+      return editor.chain().focus().setImage({ src })
     },
     isActive: () => false,
   },

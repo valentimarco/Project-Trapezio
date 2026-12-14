@@ -12,6 +12,24 @@ import { ChargesBlock } from '~/components/templates/ChargesBlock'
 export const TEMPLATE_IMAGE_OPTIONS = { allowBase64: true }
 
 /**
+ * The URL prompt's gate: only absolute http(s) URLs are accepted. A
+ * `javascript:`, `file:` or pasted `data:` URL, a relative path, blank or
+ * malformed input returns null (the caller toasts and suggests uploading).
+ */
+export function safeImageUrl(raw: string): string | null {
+  const text = raw.trim()
+  if (text === '') return null
+  let url: URL
+  try {
+    url = new URL(text)
+  } catch {
+    return null
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return null
+  return text
+}
+
+/**
  * The template editor's TipTap extension list, shared by the page and the
  * editor tests. `includeImage` is false on the page because `UEditor` owns
  * its built-in Image extension through its `image` prop (configured with
