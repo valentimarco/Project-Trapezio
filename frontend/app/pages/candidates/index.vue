@@ -4,6 +4,7 @@ import { h, resolveComponent } from 'vue'
 import type { DropdownMenuItem, TableColumn } from '@nuxt/ui'
 import type { Candidate } from '~/types'
 import { ApiError } from '~/utils/apiError'
+import { editLoadOutcome } from '~/utils/candidates'
 import { formatDate } from '~/utils/format'
 import { deleteWithConfirm } from '~/utils/inUse'
 import { useListRouteSync } from '~/composables/useListRouteSync'
@@ -82,13 +83,13 @@ function openEdit(candidate: Candidate): void {
   void router.replace({ query: { ...route.query, edit: candidate.id } })
 }
 
-// The report links `?edit=<id>`; a deleted or wrong id is explained and the
-// parameter dropped instead of leaving an open slideover with no record.
+// The report links `?edit=<id>`; any load failure is explained and the
+// parameter dropped instead of leaving an open slideover loading forever.
 watch(fetchError, (error) => {
-  if (error?.status === 404 && editId.value) {
-    toast.add({ title: 'Candidate not found', color: 'error' })
-    closeEdit()
-  }
+  const outcome = editLoadOutcome(error)
+  if (!outcome || !editId.value) return
+  toast.add({ title: outcome.title, color: outcome.color })
+  if (outcome.close) closeEdit()
 })
 
 function nameOf(candidate: Candidate): string {
