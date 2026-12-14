@@ -69,10 +69,6 @@ function detailOf(base: PlanSheet, planValue: SheetPlan, preview: unknown[][] = 
   }
 }
 
-async function microtasks(times = 12): Promise<void> {
-  for (let i = 0; i < times; i++) await Promise.resolve()
-}
-
 let savePlan: ReturnType<typeof vi.fn>
 let fetchSheet: ReturnType<typeof vi.fn>
 let onCache: ReturnType<typeof vi.fn>
@@ -161,7 +157,7 @@ describe('usePlanDrafts', () => {
     drafts.edit('S1', withTarget(s1, 'ignore'))
     const done = drafts.flush()
     first.resolve({ warnings: [] })
-    await microtasks()
+    await vi.advanceTimersByTimeAsync(0)
 
     expect(savePlan).toHaveBeenCalledTimes(2)
     const secondPayload = savePlan.mock.calls[1]![0] as { plan: SheetPlan }[]
@@ -259,7 +255,7 @@ describe('usePlanDrafts', () => {
     const firstRun = drafts.flush()
     drafts.edit('S1', withTarget(s1, 'ignore'))
     const secondRun = drafts.flush()
-    await microtasks()
+    await vi.advanceTimersByTimeAsync(0)
 
     // The second save waits for the first: the older response cannot land last.
     expect(savePlan).toHaveBeenCalledTimes(1)

@@ -222,8 +222,13 @@ describe('clients_created bridge', () => {
     expect(testDb().processedImports).toEqual([IMP])
 
     completedImports = [{ id: IMP, clients: [RC1, RC2] }, { id: IMP2, clients: [RC3] }]
-    events.ingest(completedEvent('0193f000-0000-7000-8000-000000000004', IMP2)) // replayed: below the stored id
-    await new Promise(resolve => setTimeout(resolve, 25))
+    vi.useFakeTimers()
+    try {
+      events.ingest(completedEvent('0193f000-0000-7000-8000-000000000004', IMP2)) // replayed: below the stored id
+      await vi.advanceTimersByTimeAsync(25)
+    } finally {
+      vi.useRealTimers()
+    }
     expect(testDb().processedImports).toEqual([IMP]) // IMP2 untouched
     expect(testDb().notifications.filter(n => n.kind === 'clients_created')).toHaveLength(1) // still only IMP's
   })

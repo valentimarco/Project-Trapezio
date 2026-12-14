@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
+import { flushPromises } from '@vue/test-utils'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { afterUploadAction, buildTusOptions, idempotencyKey, restartDecision, resolveImportId, uploadRejection, useUpload } from '../../app/composables/useUpload'
 
@@ -31,7 +32,7 @@ vi.mock('tus-js-client', () => ({
 
 /** Lets the composable's findPreviousUploads → start microtasks settle. */
 function settle(): Promise<void> {
-  return new Promise(resolve => setTimeout(resolve, 5))
+  return flushPromises()
 }
 
 describe('useUpload helpers', () => {
