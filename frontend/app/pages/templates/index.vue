@@ -137,6 +137,7 @@ const columns: TableColumn<InvoiceTemplate>[] = [
   },
   {
     id: 'default',
+    accessorFn: (template: InvoiceTemplate) => Boolean(template.is_default),
     header: 'Default',
     cell: ({ row }) => (row.original.is_default
       ? h(UBadge, { color: 'success', variant: 'subtle', label: 'default' })
@@ -149,6 +150,7 @@ const columns: TableColumn<InvoiceTemplate>[] = [
   },
   {
     id: 'fields',
+    accessorFn: (template: InvoiceTemplate) => template.fields?.length ?? 0,
     header: 'Custom fields',
     cell: ({ row }) => String(row.original.fields?.length ?? 0),
   },
@@ -210,11 +212,12 @@ const columns: TableColumn<InvoiceTemplate>[] = [
         </template>
       </UAlert>
 
-      <UTable
+      <DataTable
         v-else-if="items.length > 0 || isLoading"
         :data="items"
         :columns="columns"
-        :loading="isLoading && items.length === 0"
+        :loading="isLoading"
+        @row-click="template => navigateTo(`/templates/${template.id}`)"
       />
 
       <UEmpty

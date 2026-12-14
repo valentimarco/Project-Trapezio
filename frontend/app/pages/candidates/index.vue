@@ -133,6 +133,7 @@ function rowMenu(row: { original: Candidate }): DropdownMenuItem[] {
 const columns: TableColumn<Candidate>[] = [
   {
     id: 'name',
+    accessorFn: (candidate: Candidate) => nameOf(candidate),
     header: 'Name',
     cell: ({ row }) => h('span', { class: 'font-medium' }, nameOf(row.original)),
   },
@@ -180,12 +181,12 @@ const columns: TableColumn<Candidate>[] = [
     </template>
 
     <template #body>
-      <UTable
+      <DataTable
         v-if="items.length > 0 || isLoading"
         :data="items"
         :columns="columns"
-        :loading="isLoading && items.length === 0"
-        @select="(_event, row) => openEdit(row.original)"
+        :loading="isLoading"
+        @row-click="openEdit"
       />
       <UEmpty
         v-else-if="filtering"

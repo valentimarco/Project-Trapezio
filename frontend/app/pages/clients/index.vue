@@ -156,21 +156,26 @@ const columns: TableColumn<Client>[] = [
   },
   {
     accessorKey: 'fee_percentage',
+    // The value stays a string for display; only the sort reads it as a number.
+    accessorFn: (client: Client) => (client.fee_percentage == null || client.fee_percentage === '' ? null : Number(client.fee_percentage)),
     header: 'Fee %',
     cell: ({ row }) => formatPercent(row.original.fee_percentage),
   },
   {
     id: 'rules',
+    accessorFn: (client: Client) => rulesState(client),
     header: 'Rules',
     cell: ({ row }) => rulesBadge(row.original),
   },
   {
     id: 'template',
+    accessorFn: (client: Client) => templateLabel(client),
     header: 'Template',
     cell: ({ row }) => templateLabel(row.original),
   },
   {
     id: 'created_by',
+    accessorFn: (client: Client) => ((client as DecoratedClient).created_by_import_id ? 'import' : ''),
     header: 'Created by',
     cell: ({ row }) => createdBy(row.original),
   },
@@ -205,11 +210,12 @@ const columns: TableColumn<Client>[] = [
     </template>
 
     <template #body>
-      <UTable
+      <DataTable
         v-if="items.length > 0 || isLoading"
         :data="items"
         :columns="columns"
-        :loading="isLoading && items.length === 0"
+        :loading="isLoading"
+        @row-click="open"
       />
       <UEmpty
         v-else-if="filtering"

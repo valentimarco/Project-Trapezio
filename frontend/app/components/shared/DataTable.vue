@@ -95,7 +95,8 @@ const preparedColumns = computed<TableColumn<T>[]>(() => {
   const sort = effectiveSort.value
   return props.columns.map((column) => {
     const id = columnId(column)
-    if (!id || column.enableSorting === false) return column
+    // Header-less columns (the row menu) are never sortable.
+    if (!id || column.enableSorting === false || column.header === undefined) return column
     const original = column.header
     const header = (ctx: unknown): VNode => {
       const content = typeof original === 'function'
