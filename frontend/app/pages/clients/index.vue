@@ -8,6 +8,7 @@ import { formatPercent } from '~/utils/format'
 import { deleteWithConfirm } from '~/utils/inUse'
 import { qk } from '~/utils/queryKeys'
 import { ApiError } from '~/utils/apiError'
+import { useListRouteSync } from '~/composables/useListRouteSync'
 
 /**
  * Clients (wireframe *Clients · list*): the decorated `GET /clients` list
@@ -55,37 +56,16 @@ const list = useEntityList<Client>(
 )
 const { q, debouncedQ, page, items, total, isLoading } = list
 
-// The URL follows the applied search (not the key being typed) and the page.
-watch([debouncedQ, page], ([nextQ, nextPage]) => {
-  const routeQ = typeof route.query.q === 'string' ? route.query.q : ''
-  const routePage = Math.max(1, Number.parseInt(String(route.query.page ?? ''), 10) || 1)
-  if (routeQ === nextQ && routePage === nextPage) return
-  void router.replace({
-    query: {
-      ...route.query,
-      q: nextQ || undefined,
-      page: nextPage > 1 ? String(nextPage) : undefined,
-    },
-  })
-})
-
-// Back/forward or a shared link: the route is applied whole, so the first
-// request already carries both q and the page and no page reset happens.
-watch(() => [route.query.q, route.query.page], () => {
-  const nextQ = typeof route.query.q === 'string' ? route.query.q : ''
-  const nextPage = Math.max(1, Number.parseInt(String(route.query.page ?? ''), 10) || 1)
-  if (debouncedQ.value === nextQ && page.value === nextPage) return
-  list.setSearch(nextQ, { immediate: true, page: nextPage })
+const { clearFilters } = useListRouteSync({
+  route,
+  router,
+  debouncedQ,
+  page,
+  setSearch: list.setSearch,
+  clearKeys: ['rules_missing'],
 })
 
 const filtering = computed(() => q.value.trim() !== '' || rulesMissing.value)
-
-function clearFilters(): void {
-  list.setSearch('', { immediate: true, page: 1 })
-  void router.replace({
-    query: { ...route.query, q: undefined, rules_missing: undefined, page: undefined },
-  })
-}
 
 /**
  * Templates name the "Template" column. The real backend does not serve

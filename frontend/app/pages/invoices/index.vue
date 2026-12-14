@@ -11,6 +11,7 @@ import {
   normalizeTab,
   type InvoiceTab,
 } from '~/utils/invoiceTabs'
+import { useListRouteSync } from '~/composables/useListRouteSync'
 import { qk } from '~/utils/queryKeys'
 import { latestRunKey, runSummary } from '~/utils/runs'
 
@@ -70,27 +71,14 @@ const list = useEntityList<Invoice>(
 )
 const { q, debouncedQ, page, items, total, isLoading, error } = list
 
-// The URL follows the applied search (not the key being typed) and the page.
-watch([debouncedQ, page], ([nextQ, nextPage]) => {
-  const routeQ = queryString(route.query.q)
-  const routePage = Math.max(1, Number.parseInt(String(route.query.page ?? ''), 10) || 1)
-  if (routeQ === nextQ && routePage === nextPage) return
-  void router.replace({
-    query: {
-      ...route.query,
-      q: nextQ || undefined,
-      page: nextPage > 1 ? String(nextPage) : undefined,
-    },
-  })
-})
-
-// Back/forward or a shared link: the route is applied whole, so the first
-// request already carries both q and the page and no page reset happens.
-watch(() => [route.query.q, route.query.page], () => {
-  const nextQ = queryString(route.query.q)
-  const nextPage = Math.max(1, Number.parseInt(String(route.query.page ?? ''), 10) || 1)
-  if (debouncedQ.value === nextQ && page.value === nextPage) return
-  list.setSearch(nextQ, { immediate: true, page: nextPage })
+const { clearFilters } = useListRouteSync({
+  route,
+  router,
+  debouncedQ,
+  page,
+  setSearch: list.setSearch,
+  clearKeys: ['client_id', 'has_missing', 'delivery_status', 'tab'],
+  clearSet: { tab: 'all' },
 })
 
 // The dashboard's invoice counters: the tab badges, shown only where the
@@ -125,22 +113,6 @@ const { data: allInvoices } = useQuery({
   query: () => unwrap(billing.GET('/invoices', { params: { query: { limit: 1 } } })),
 })
 const hasAnyInvoices = computed(() => (allInvoices.value?.total ?? 0) > 0)
-
-function clearFilters(): void {
-  list.setSearch('', { immediate: true, page: 1 })
-  // The empty tab itself is why the view is empty, so clearing returns to All.
-  void router.replace({
-    query: {
-      ...route.query,
-      q: undefined,
-      page: undefined,
-      tab: 'all',
-      client_id: undefined,
-      has_missing: undefined,
-      delivery_status: undefined,
-    },
-  })
-}
 
 function retry(): void {
   void queryCache.invalidateQueries({ key: qk.invoices.all as EntryKey })

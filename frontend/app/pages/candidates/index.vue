@@ -6,6 +6,7 @@ import type { Candidate } from '~/types'
 import { ApiError } from '~/utils/apiError'
 import { formatDate } from '~/utils/format'
 import { deleteWithConfirm } from '~/utils/inUse'
+import { useListRouteSync } from '~/composables/useListRouteSync'
 import { qk } from '~/utils/queryKeys'
 
 /**
@@ -38,37 +39,16 @@ const list = useEntityList<Candidate>(
 )
 const { q, debouncedQ, page, items, total, isLoading } = list
 
-// The URL follows the applied search (not the key being typed) and the page.
-watch([debouncedQ, page], ([nextQ, nextPage]) => {
-  const routeQ = typeof route.query.q === 'string' ? route.query.q : ''
-  const routePage = Math.max(1, Number.parseInt(String(route.query.page ?? ''), 10) || 1)
-  if (routeQ === nextQ && routePage === nextPage) return
-  void router.replace({
-    query: {
-      ...route.query,
-      q: nextQ || undefined,
-      page: nextPage > 1 ? String(nextPage) : undefined,
-    },
-  })
-})
-
-// Back/forward or a shared link: apply q and the page together, so the first
-// request is filtered and the debounce cannot reset the page.
-watch(() => [route.query.q, route.query.page], () => {
-  const nextQ = typeof route.query.q === 'string' ? route.query.q : ''
-  const nextPage = Math.max(1, Number.parseInt(String(route.query.page ?? ''), 10) || 1)
-  if (debouncedQ.value === nextQ && page.value === nextPage) return
-  list.setSearch(nextQ, { immediate: true, page: nextPage })
+const { clearFilters } = useListRouteSync({
+  route,
+  router,
+  debouncedQ,
+  page,
+  setSearch: list.setSearch,
+  clearKeys: [],
 })
 
 const filtering = computed(() => q.value.trim() !== '')
-
-function clearFilters(): void {
-  list.setSearch('', { immediate: true, page: 1 })
-  void router.replace({
-    query: { ...route.query, q: undefined, page: undefined },
-  })
-}
 
 const editId = computed(() => {
   const value = route.query.edit
