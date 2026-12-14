@@ -66,10 +66,17 @@ describe('routeEvent', () => {
     expect(a).toContainEqual({ invalidate: ['invoices'] })
     expect(a).toContainEqual({ toast: { title: 'Billing run done: 4 new, 3 blocked, 5 ready', color: 'success', to: '/invoices', actionLabel: 'Open' } })
   })
-  it('invoice notifications link to their invoice', () => {
-    const a = routeEvent(n('invoice_send_failed', { invoice_id: 'v9', client_id: 'c1', client_name: 'Acme', number: null, error: 'SMTP down' }, null, 'Send failed'))
-    expect(a).toContainEqual({ invalidate: ['invoices', 'v9'] })
-    expect(a).toContainEqual({ toast: { title: 'Send failed', color: 'error', to: '/invoices/v9', actionLabel: 'Open' } })
+  it('invoice notifications refresh the invoices prefix and dashboard', () => {
+    for (const [kind, title, color] of [
+      ['invoice_send_failed', 'Send failed', 'error'],
+      ['invoice_sent', 'Invoice sent', 'success'],
+    ] as const) {
+      const a = routeEvent(n(kind, { invoice_id: 'v9', client_id: 'c1', client_name: 'Acme', number: null, error: 'SMTP down' }, null, title))
+      expect(a).toContainEqual({ invalidate: ['invoices'] })
+      expect(a).toContainEqual({ invalidate: ['dashboard'] })
+      expect(a).toContainEqual({ toast: { title, color, to: '/invoices/v9', actionLabel: 'Open' } })
+      expect(a.some(action => 'invalidate' in action && JSON.stringify(action.invalidate) === JSON.stringify(['invoices', 'v9']))).toBe(false)
+    }
   })
   it('changed without ids invalidates only the list', () => {
     expect(routeEvent({ type: 'changed', data: { resource: 'clients' } })).toEqual([{ invalidate: ['clients'] }])

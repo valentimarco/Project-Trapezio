@@ -19,7 +19,9 @@ export function useInvoiceWrite(): (invoice: Invoice) => void {
   return (invoice: Invoice) => {
     const id = invoice.id
     queryCache.setQueryData(qk.invoices.one(id) as EntryKey, invoice)
-    void queryCache.invalidateQueries({ key: [...qk.invoices.all, 'list'] as EntryKey })
+    void queryCache.invalidateQueries({ key: qk.invoices.list as EntryKey })
+    void queryCache.invalidateQueries({ key: qk.invoices.home as EntryKey })
+    void queryCache.invalidateQueries({ key: qk.invoices.total as EntryKey })
     void queryCache.invalidateQueries({ key: qk.dashboard as EntryKey })
     void queryCache.invalidateQueries({ key: [...qk.invoices.one(id), 'preview'] as EntryKey })
   }
@@ -45,7 +47,9 @@ export function useInvoiceActionError(invoiceId: MaybeRefOrGetter<string>): (err
         })
         const id = toValue(invoiceId)
         void queryCache.invalidateQueries({ key: qk.invoices.one(id) as EntryKey })
-        void queryCache.invalidateQueries({ key: [...qk.invoices.all, 'list'] as EntryKey })
+        void queryCache.invalidateQueries({ key: qk.invoices.list as EntryKey })
+        void queryCache.invalidateQueries({ key: qk.invoices.home as EntryKey })
+        void queryCache.invalidateQueries({ key: qk.invoices.total as EntryKey })
         void queryCache.invalidateQueries({ key: qk.dashboard as EntryKey })
         return
       }

@@ -212,13 +212,15 @@ function notificationActions(n: WireNotification): EventAction[] {
         { toast: { title: n.title, color: statusColor('run', 'failed'), to: '/invoices', actionLabel: 'Open' } },
       ]
 
-    // One invoice: refresh it + dashboard; toast the delivery outcome.
+    // One invoice: refresh the whole invoices prefix (open detail, list and
+    // Home sources) + dashboard; toast the delivery outcome.
     case 'invoice_sent':
     case 'invoice_send_failed': {
       const invoiceId = typeof p.invoice_id === 'string' ? p.invoice_id : null
-      const actions: EventAction[] = []
-      if (invoiceId) actions.push({ invalidate: qk.invoices.one(invoiceId) })
-      actions.push({ invalidate: qk.dashboard })
+      const actions: EventAction[] = [
+        { invalidate: qk.invoices.all },
+        { invalidate: qk.dashboard },
+      ]
       actions.push({
         toast: {
           title: n.title,

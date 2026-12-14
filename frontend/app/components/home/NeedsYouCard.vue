@@ -30,10 +30,10 @@ const queryCache = useQueryCache()
 const REVIEWS_KEY = [...qk.imports.all, 'home', 'reviews'] as EntryKey
 const FAILED_KEY = [...qk.imports.all, 'home', 'failed'] as EntryKey
 const CLIENTS_KEY = [...qk.clients.all, 'home', 'rules-missing'] as EntryKey
-const BLOCKED_KEY = [...qk.invoices.all, 'home', 'blocked'] as EntryKey
-const READY_KEY = [...qk.invoices.all, 'home', 'ready'] as EntryKey
-const SEND_FAILED_KEY = [...qk.invoices.all, 'home', 'send-failed'] as EntryKey
-const OVERDUE_KEY = [...qk.invoices.all, 'home', 'overdue'] as EntryKey
+const BLOCKED_KEY = [...qk.invoices.home, 'blocked'] as EntryKey
+const READY_KEY = [...qk.invoices.home, 'ready'] as EntryKey
+const SEND_FAILED_KEY = [...qk.invoices.home, 'send-failed'] as EntryKey
+const OVERDUE_KEY = [...qk.invoices.home, 'overdue'] as EntryKey
 
 const SOURCE_KEYS: EntryKey[] = [
   REVIEWS_KEY,

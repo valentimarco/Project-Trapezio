@@ -109,7 +109,7 @@ const lastRun = computed(() => latestRunData.value?.items?.[0] ?? null)
 
 // "No invoices at all" vs "this view is empty": the unfiltered total.
 const { data: allInvoices } = useQuery({
-  key: [...qk.invoices.all, 'total'],
+  key: qk.invoices.total,
   query: () => unwrap(billing.GET('/invoices', { params: { query: { limit: 1 } } })),
 })
 const hasAnyInvoices = computed(() => (allInvoices.value?.total ?? 0) > 0)

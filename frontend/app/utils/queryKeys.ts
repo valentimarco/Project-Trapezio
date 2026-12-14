@@ -43,6 +43,12 @@ export const qk = {
   invoices: {
     /** `GET /invoices` — the list, and the prefix of the invoice queries. */
     all: ['invoices'],
+    /** Any invoices list page (`['invoices', 'list', …]`). */
+    list: ['invoices', 'list'],
+    /** Home's invoice sources (`['invoices', 'home', …]`). */
+    home: ['invoices', 'home'],
+    /** The unfiltered invoice count (`?limit=1`, `total`). */
+    total: ['invoices', 'total'],
     /** `GET/PATCH /invoices/{id}` — the editor. */
     one: (id: string) => ['invoices', id],
   },

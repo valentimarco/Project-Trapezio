@@ -239,7 +239,9 @@ async function remove(): Promise<void> {
   try {
     await unwrap(billing.DELETE('/invoices/{id}', { params: { path: { id: current.id } } }))
     toast.add({ title: 'Invoice deleted', color: 'success' })
-    void queryCache.invalidateQueries({ key: [...qk.invoices.all, 'list'] as EntryKey })
+    void queryCache.invalidateQueries({ key: qk.invoices.list as EntryKey })
+    void queryCache.invalidateQueries({ key: qk.invoices.home as EntryKey })
+    void queryCache.invalidateQueries({ key: qk.invoices.total as EntryKey })
     void queryCache.invalidateQueries({ key: qk.dashboard as EntryKey })
     // Navigate away first, then drop the detail/preview entries from the
     // cache (never invalidate them: that would refetch the deleted invoice
