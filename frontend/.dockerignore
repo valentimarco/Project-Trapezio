@@ -1,0 +1,14 @@
+node_modules
+.nuxt
+.output
+.data
+.nitro
+.cache
+dist
+coverage
+playwright-report
+test-results
+logs
+*.log
+.env
+.env.*

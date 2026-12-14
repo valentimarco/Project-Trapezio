@@ -70,7 +70,30 @@ services:
     ports:
       - "3000:3000"
     environment:
-      API_URL: http://localhost:8080
+      NUXT_PUBLIC_API_URL: http://localhost:8080
+      NUXT_PUBLIC_MOCK_BILLING: "true"
+      NUXT_PUBLIC_POSTHOG_KEY: ${POSTHOG_API_KEY:-}
+      NUXT_PUBLIC_POSTHOG_HOST: ${POSTHOG_HOST:-https://eu.i.posthog.com}
+
+  # Dev alternative to `frontend`: serves the source tree with hot reload.
+  # Run `frontend` or `frontend-dev`, never both (same port).
+  frontend-dev:
+    profiles: [dev]
+    image: oven/bun:1
+    working_dir: /repo/frontend
+    volumes:
+      - .:/repo
+    # Run as the repo owner so bun doesn't leave root-owned files in the tree.
+    user: "${UID:-1000}:${GID:-1000}"
+    ports:
+      - "3000:3000"
+    environment:
+      HOME: /tmp
+      NUXT_PUBLIC_API_URL: http://localhost:8080
+      NUXT_PUBLIC_MOCK_BILLING: "true"
+      NUXT_PUBLIC_POSTHOG_KEY: ${POSTHOG_API_KEY:-}
+      NUXT_PUBLIC_POSTHOG_HOST: ${POSTHOG_HOST:-https://eu.i.posthog.com}
+    command: sh -c "bun install && bun run dev --host 0.0.0.0 --port 3000"
 
   ollama:
     image: ollama/ollama
