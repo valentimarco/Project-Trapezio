@@ -1,0 +1,116 @@
+# Standalone compose stack for the end-to-end import smoke test.
+#
+# It is NOT an override of the repo's root compose.yaml: it has its own
+# project name, its own volumes, its own throwaway database credentials and
+# published ports (18080 for the API, 13000 for the frontend). The user's dev
+# stack (project/default gyver_* containers and volumes) is never touched.
+#
+# Always pass the project name explicitly as well (`-p gyver-e2e`), and tear
+# this stack down with `down -v` on that project only.
+name: gyver-e2e
+
+x-backend-env: &backend-env
+  DATABASE_URL: postgres://gyver_e2e:gyver_e2e@postgres:5432/gyver_e2e?sslmode=disable
+  APP_ENV: e2e
+  LOG_LEVEL: info
+  CORS_ORIGINS: http://localhost:13000
+  # Deliberately unreachable on purpose: the profile job fails fast and falls
+  # back to an empty plan, which the smoke test overwrites via PUT /plan.
+  LLM_BASE_URL: http://127.0.0.1:9/v1
+  LLM_MODEL: none
+  LLM_API_KEY: ""
+  CHUNK_ROWS: "5000"
+  COMMIT_BATCH: "1000"
+  DB_MAX_CONNS: "32"
+  POSTHOG_API_KEY: ""
+
+x-backend: &backend
+  # Reuse the already-built local backend image (backend code is unchanged).
+  # If gyver:dev is not present locally, build the repo root once (`docker
+  # build -t gyver:dev .`). If an older gyver:dev predates the current
+  # backend commit, build it under another tag and pass
+  # GYVER_E2E_BACKEND_IMAGE=<tag> (e.g. `docker build -t gyver:e2e .`).
+  image: ${GYVER_E2E_BACKEND_IMAGE:-gyver:dev}
+  pull_policy: never
+  environment: *backend-env
+  volumes:
+    - e2e-data:/data
+  stop_grace_period: 45s
+
+services:
+  postgres:
+    image: postgres:18
+    environment:
+      POSTGRES_USER: gyver_e2e
+      POSTGRES_PASSWORD: gyver_e2e
+      POSTGRES_DB: gyver_e2e
+    volumes:
+      - e2e-pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  migrate:
+    image: ${GYVER_E2E_BACKEND_IMAGE:-gyver:dev}
+    pull_policy: never
+    command: ["migrate"]
+    environment:
+      <<: *backend-env
+      MIGRATIONS_DIR: /migrations
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  api:
+    <<: *backend
+    command: ["serve"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    ports:
+      - "18080:8080"
+    healthcheck:
+      test: ["CMD", "/gyver", "healthcheck"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  worker:
+    <<: *backend
+    command: ["worker"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "/gyver", "healthcheck"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  frontend:
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+    image: gyver-frontend:e2e
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - "13000:3000"
+    environment:
+      NUXT_PUBLIC_API_URL: http://localhost:18080
+      NUXT_PUBLIC_MOCK_BILLING: "false"
+      NUXT_PUBLIC_POSTHOG_KEY: ""
+
+volumes:
+  e2e-pgdata:
+  e2e-data:

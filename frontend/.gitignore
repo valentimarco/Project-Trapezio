@@ -9,6 +9,10 @@ dist
 # Node dependencies
 node_modules
 
+# Playwright outputs
+playwright-report
+test-results
+
 # Logs
 logs
 *.log
