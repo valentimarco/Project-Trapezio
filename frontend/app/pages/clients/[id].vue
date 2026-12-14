@@ -150,8 +150,8 @@ async function remove(): Promise<void> {
 
       <template v-else>
         <ClientDetailsForm v-if="tab === 'details'" :client="client" />
-        <ClientRulesTabPlaceholder v-else-if="tab === 'rules'" :client="client" />
-        <ClientPlacementsTabPlaceholder v-else :client="client" />
+        <RulesTab v-else-if="tab === 'rules'" :client-id="client.id" :client-name="client.name" />
+        <PlacementsTab v-else :client-id="client.id" />
       </template>
     </template>
   </UDashboardPanel>
