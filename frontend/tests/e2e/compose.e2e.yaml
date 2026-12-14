@@ -25,12 +25,11 @@ x-backend-env: &backend-env
   POSTHOG_API_KEY: ""
 
 x-backend: &backend
-  # Reuse the already-built local backend image (backend code is unchanged).
-  # If gyver:dev is not present locally, build the repo root once (`docker
-  # build -t gyver:dev .`). If an older gyver:dev predates the current
-  # backend commit, build it under another tag and pass
-  # GYVER_E2E_BACKEND_IMAGE=<tag> (e.g. `docker build -t gyver:e2e .`).
-  image: ${GYVER_E2E_BACKEND_IMAGE:-gyver:dev}
+  # Built fresh from the repo root before the stack starts (`docker build -t
+  # gyver:e2e . && export GYVER_E2E_BACKEND_IMAGE=gyver:e2e`): a stale
+  # gyver:dev image can serve reports as {"V": …}. Override the tag through
+  # GYVER_E2E_BACKEND_IMAGE if needed.
+  image: ${GYVER_E2E_BACKEND_IMAGE:-gyver:e2e}
   pull_policy: never
   environment: *backend-env
   volumes:
@@ -53,7 +52,7 @@ services:
       retries: 20
 
   migrate:
-    image: ${GYVER_E2E_BACKEND_IMAGE:-gyver:dev}
+    image: ${GYVER_E2E_BACKEND_IMAGE:-gyver:e2e}
     pull_policy: never
     command: ["migrate"]
     environment:

@@ -46,9 +46,12 @@ docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD":/repo -w /repo
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `NUXT_PUBLIC_API_URL` | `http://localhost:8080` | Base URL of the Go API. |
-| `NUXT_PUBLIC_MOCK_BILLING` | `"false"` | When `"true"`, the app serves mock data instead of the API. Read it as a string and compare with `=== 'true'`. Set to `"true"` in compose. |
+| `NUXT_PUBLIC_MOCK_BILLING` | `"false"` | When `"true"`, the mock layer fakes only the BILLING paths (`/dashboard`, `/invoices`, `/invoice-templates`, `/clients/{id}/rules`, `/billing-runs`, `/notifications/read*`, …); clients, notifications and placements are decorated pass-throughs to the real API. The env value arrives as a boolean in the Nuxt runtime config, and the code normalises it with `String(...) === 'true'`. Set to `"true"` in compose. **Keep it `"true"`**: flipping it to `"false"` today breaks billing pages and Home's invoice sources (or shows old-shape data), and every real client reads as needing billing rules, because the backend has not shipped the billing API yet. |
 | `NUXT_PUBLIC_POSTHOG_KEY` | *(empty)* | PostHog project key; analytics stay off while empty. |
 | `NUXT_PUBLIC_POSTHOG_HOST` | `https://eu.i.posthog.com` | PostHog host. |
+
+While mock billing is on, the sidebar's **Mock billing** badge opens a menu with
+**Reset mock data** (restores the seeded mock db and reloads the page).
 
 ## End-to-end smoke
 
@@ -76,37 +79,34 @@ names and different host ports, and must only ever be operated with
 `-p gyver-e2e`. Never run it without the explicit project name, and only tear
 down that project.
 
-Before a heavy build/run, take a slot with the session's heavy-job helper if
-one is available (OpenChamber guidance):
+From the repo root (Docker only). The backend build is the **unconditional
+first step**: a stale local image predating the current backend can serve
+reports as `{"V":…}` instead of the real report object.
 
 ```bash
-ELECTRON_RUN_AS_NODE=1 '<openchamber>' '<path>/heavy.cjs' wait "gyver e2e smoke"
-```
-
-From the repo root (Docker only; the backend reuses the local `gyver:dev`
-image with `pull_policy: never` — build `gyver:dev` first if it is absent).
-If the local `gyver:dev` predates the current backend commit, build it fresh
-under another tag and pass it via `GYVER_E2E_BACKEND_IMAGE`:
-
-```bash
+# 1. Always build the backend image fresh under the e2e tag first.
+# (A stale gyver:dev can serve report bodies as {"V": …}.)
 docker build -t gyver:e2e .
 export GYVER_E2E_BACKEND_IMAGE=gyver:e2e
-```
 
-```bash
-# 1. Start the isolated stack and build the test frontend image.
+# 2. Start the isolated stack and build the test frontend image.
 docker compose -p gyver-e2e -f frontend/tests/e2e/compose.e2e.yaml up -d --build
 # wait until the api healthcheck is healthy:
 docker compose -p gyver-e2e -f frontend/tests/e2e/compose.e2e.yaml ps
 
-# 2. Run Playwright in the matching image (tag = installed @playwright/test).
+# 3. Run Playwright in the matching image (tag = installed @playwright/test).
 docker run --rm --network host --user "$(id -u):$(id -g)" -e HOME=/tmp \
   -v "$PWD":/repo -w /repo/frontend \
   mcr.microsoft.com/playwright:v1.66.0-noble npx playwright test
 
-# 3. Always tear down only the e2e project (even after a failure).
+# 4. Always tear down only the e2e project (even after a failure).
 docker compose -p gyver-e2e -f frontend/tests/e2e/compose.e2e.yaml down -v
 ```
+
+If a previous e2e stack was not torn down (or its volume was kept), a re-run
+fails with `import cancelled while waiting for awaiting_review (profile)` —
+that is the duplicate-dedupe path on an already-imported fixture. Run step 4
+(`down -v`) before re-running.
 
 Expected: `1 passed`. The fixture's ground truth is
 `testdata/fixtures/best.expected.json` (40 clients, 478 candidates, 6 account
