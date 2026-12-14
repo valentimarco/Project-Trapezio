@@ -24,8 +24,10 @@ export const qk = {
   },
   /** `GET /dashboard`. */
   dashboard: ['dashboard'],
-  /** `GET /notifications`. */
+  /** `GET /notifications` — the inbox, and the prefix of every notification query. */
   notifications: ['notifications'],
+  /** `GET /notifications?unread=true&limit=1` — the bell's unread count (`total`). */
+  notificationsUnread: ['notifications', 'unread'],
   clients: {
     /** `GET /clients` — the list, and the prefix of the client queries. */
     all: ['clients'],

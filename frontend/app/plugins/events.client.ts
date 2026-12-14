@@ -44,6 +44,15 @@ export default defineNuxtPlugin((nuxtApp) => {
     }
   }
 
+  // A live notification changes the inbox and the bell's count (a replay is
+  // hydration of what the inbox already served): refetch the notification
+  // queries. `routeEvent`'s actions already cover the dashboard.
+  events.onEvent((e, replay) => {
+    if (e.type === 'notification' && !replay) {
+      queryCache.invalidateQueries({ key: qk.notifications as EntryKey })
+    }
+  })
+
   events.onActions(applyActions)
 
   function refetchVitals() {
