@@ -155,7 +155,6 @@ const { cancel, remove } = useImportActions(importId, () => job.value?.file_name
           <PlanReview
             v-if="review === 'plan'"
             :import-id="importId"
-            :file-name="job.file_name"
           />
           <MatchesReview v-else-if="review === 'matches'" :import-id="importId" />
           <ConflictsReview v-else-if="review === 'conflicts'" :import-id="importId" />

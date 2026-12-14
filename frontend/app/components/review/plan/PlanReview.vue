@@ -3,7 +3,6 @@ import { useQuery, useQueryCache, type EntryKey } from '@pinia/colada'
 import type { TabsItem } from '@nuxt/ui'
 import type { PlanSheet, SheetPlan } from '~/types'
 import { useActionError } from '~/composables/useActionError'
-import { useImportActions } from '~/composables/useImportActions'
 import { usePlanDrafts } from '~/composables/usePlanDrafts'
 import { ApiError } from '~/utils/apiError'
 import { confirmErrorsBySheet } from '~/utils/plan'
@@ -19,16 +18,22 @@ import { qk } from '~/utils/queryKeys'
  * page therefore cannot roll a saved edit back. The saved sheet is written
  * back into every cached plan page, so returning to a page shows the edit.
  *
+ * The sheet tabs and the save state + Confirm button share the top row.
+ * Below them the active sheet is split into a "Header" section (its
+ * "Header Config" fields, then the columns table) and an "Example Parsing"
+ * section (the preview grid). `plan.defaults` is still part of the plan sent
+ * to the server, but the screen no longer edits it.
+ *
  * Confirm flushes a pending save first, then `POST /imports/{id}/confirm`.
  * A `422` message list is split by sheet name: the current tab shows its own
- * `UAlert`, every unmatched or off-page message is shown above the tabs, and
- * a badge marks the affected tab. Any other failure goes through
- * `useActionError`, so `wrong_state` refreshes the import.
+ * `UAlert` just below the top row, every unmatched or off-page message is
+ * shown above the tabs, and a badge marks the affected tab. Any other
+ * failure goes through `useActionError`, so `wrong_state` refreshes the
+ * import.
  */
 
 const props = defineProps<{
   importId: string
-  fileName?: string
 }>()
 
 interface PlanPage {
@@ -181,12 +186,6 @@ function updatePlan(id: string, plan: SheetPlan): void {
   edit(id, plan)
 }
 
-function updateDefaults(defaults: Record<string, string>): void {
-  const state = activeSheet.value
-  if (!state) return
-  updatePlan(state.id, { ...state.plan, defaults })
-}
-
 async function confirmPlan(): Promise<void> {
   if (!canConfirm.value) return
 
@@ -219,8 +218,6 @@ async function confirmPlan(): Promise<void> {
 function retryPlan(): void {
   queryCache.invalidateQueries({ key: qk.imports.plan(props.importId) as EntryKey })
 }
-
-const { cancel } = useImportActions(() => props.importId, () => props.fileName ?? '')
 
 onBeforeUnmount(() => {
   if (!confirmed && dirtyIds().length) void flush()
@@ -306,25 +303,30 @@ onBeforeUnmount(() => {
             :sibling-count="1"
             show-edges
           />
+          <div class="ms-auto flex flex-wrap items-center gap-2">
+            <UBadge v-if="saveState === 'saving'" color="info" variant="subtle" label="Saving…" />
+            <UBadge v-else-if="saveState === 'saved'" color="success" variant="subtle" label="Saved" />
+            <template v-else-if="saveState === 'error'">
+              <UBadge color="error" variant="subtle" label="Save failed" />
+              <UButton
+                color="neutral"
+                variant="outline"
+                size="xs"
+                icon="i-lucide-refresh-cw"
+                label="Retry save"
+                @click="retry()"
+              />
+            </template>
+            <UButton
+              label="Confirm plan"
+              :loading="confirmPending"
+              :disabled="!canConfirm"
+              @click="confirmPlan()"
+            />
+          </div>
         </div>
 
         <template v-if="activeSheet">
-          <SheetHeader
-            :sheet="activeSheet"
-            :others="otherSheets"
-            @update:plan="plan => updatePlan(activeSheetId, plan)"
-          />
-
-          <ColumnsTable
-            :sheet="activeSheet"
-            @update:plan="plan => updatePlan(activeSheetId, plan)"
-          />
-
-          <SheetDefaults
-            :defaults="activeSheet.plan.defaults"
-            @update:defaults="updateDefaults"
-          />
-
           <UAlert
             v-if="currentSheetErrors.length"
             color="error"
@@ -340,45 +342,45 @@ onBeforeUnmount(() => {
             </template>
           </UAlert>
 
-          <PreviewTable
-            :preview="activeSheet.preview"
-            :row-numbers="previewRowNumbers"
-          />
+          <section class="space-y-3">
+            <div>
+              <h1 class="text-xl font-semibold">
+                Header
+              </h1>
+              <p class="text-muted text-sm">
+                What this sheet is and how each source column maps to a target.
+              </p>
+            </div>
+            <h2 class="text-lg font-semibold">
+              Header Config
+            </h2>
+            <SheetHeader
+              :sheet="activeSheet"
+              :others="otherSheets"
+              @update:plan="plan => updatePlan(activeSheetId, plan)"
+            />
+            <ColumnsTable
+              :sheet="activeSheet"
+              @update:plan="plan => updatePlan(activeSheetId, plan)"
+            />
+          </section>
+
+          <section class="space-y-3">
+            <div>
+              <h1 class="text-xl font-semibold">
+                Example Parsing
+              </h1>
+              <p class="text-muted text-sm">
+                Sample rows parsed with the current plan.
+              </p>
+            </div>
+            <PreviewTable
+              :preview="activeSheet.preview"
+              :row-numbers="previewRowNumbers"
+            />
+          </section>
         </template>
       </template>
-
-      <USeparator />
-
-      <div class="flex flex-wrap items-center gap-3">
-        <UBadge v-if="saveState === 'saving'" color="info" variant="subtle" label="Saving…" />
-        <UBadge v-else-if="saveState === 'saved'" color="success" variant="subtle" label="Saved" />
-        <template v-else-if="saveState === 'error'">
-          <UBadge color="error" variant="subtle" label="Save failed" />
-          <UButton
-            color="neutral"
-            variant="outline"
-            size="xs"
-            icon="i-lucide-refresh-cw"
-            label="Retry save"
-            @click="retry()"
-          />
-        </template>
-
-        <div class="ms-auto flex flex-wrap items-center gap-2">
-          <UButton
-            color="neutral"
-            variant="outline"
-            label="Cancel import"
-            @click="cancel()"
-          />
-          <UButton
-            label="Confirm plan"
-            :loading="confirmPending"
-            :disabled="!canConfirm"
-            @click="confirmPlan()"
-          />
-        </div>
-      </div>
     </template>
   </div>
 </template>

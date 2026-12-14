@@ -1,13 +1,14 @@
 <script setup lang="ts">
 import type { PlanSheet, SheetPlan, SheetRole } from '~/types'
-import { ROLES } from '~/utils/plan'
+import { ROLES, ROLE_HELP } from '~/utils/plan'
 
 /**
- * The sheet's own facts above the column table (wireframe *Review 1*):
- * role, continuation parent (only for a continuation), header row (0 only
- * for a skipped sheet), where the plan came from, and the all-empty columns
- * the profiler hid. Every change emits a new `SheetPlan`; the parent owns
- * the debounced save.
+ * The sheet's own facts above the column table (wireframe *Review 1*,
+ * "Header Config"): role, continuation parent (only for a continuation),
+ * header row (0 only for a skipped sheet), where the plan came from, and the
+ * all-empty columns the profiler hid. Every role option and the current role
+ * show an info tooltip with what the role does. Every change emits a new
+ * `SheetPlan`; the parent owns the debounced save.
  */
 const props = defineProps<{
   sheet: PlanSheet
@@ -21,6 +22,12 @@ const emit = defineEmits<{
 const plan = computed(() => props.sheet.plan)
 const otherNames = computed(() => props.others.map(sheet => sheet.name))
 const pruned = computed(() => props.sheet.column_stats.pruned ?? [])
+
+const roleItems = computed(() => ROLES.map(role => ({
+  label: role,
+  value: role,
+  help: ROLE_HELP[role],
+})))
 
 const sourceLabel = computed(() => {
   if (props.sheet.mapping_id) return 'remembered layout'
@@ -65,12 +72,34 @@ function setHeaderRow(value: unknown): void {
 <template>
   <div class="flex flex-wrap items-end gap-3">
     <UFormField label="Role">
-      <USelect
-        :model-value="plan.role"
-        :items="[...ROLES]"
-        class="w-40"
-        @update:model-value="setRole"
-      />
+      <div class="flex items-center gap-1">
+        <USelect
+          :model-value="plan.role"
+          :items="roleItems"
+          value-key="value"
+          class="w-40"
+          @update:model-value="setRole"
+        >
+          <template #item="{ item }">
+            <UTooltip :text="item.help" :delay-duration="0">
+              <div class="flex w-full items-center justify-between gap-2">
+                <span>{{ item.label }}</span>
+                <UIcon name="i-lucide-info" class="text-muted size-4 shrink-0" />
+              </div>
+            </UTooltip>
+          </template>
+        </USelect>
+        <UTooltip :text="ROLE_HELP[plan.role]" :delay-duration="0">
+          <UButton
+            type="button"
+            color="neutral"
+            variant="ghost"
+            icon="i-lucide-info"
+            square
+            :aria-label="`About role ${plan.role}`"
+          />
+        </UTooltip>
+      </div>
     </UFormField>
 
     <UFormField v-if="plan.role === 'continuation'" label="Continuation of">

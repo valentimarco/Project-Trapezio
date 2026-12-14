@@ -3,6 +3,7 @@ import type { Parser, PlanColumn, PreviewCell, SheetPlan, Target } from '../../a
 import {
   PARSERS,
   ROLES,
+  ROLE_HELP,
   TARGETS,
   confirmErrorsBySheet,
   defaultParserFor,
@@ -77,6 +78,15 @@ describe('TARGETS, PARSERS and ROLES', () => {
 
   it('ROLES is the generated SheetRole enum', () => {
     expect(ROLES).toEqual(['records', 'continuation', 'skip'])
+  })
+
+  it('ROLE_HELP describes every role and nothing else', () => {
+    expect(Object.keys(ROLE_HELP).sort()).toEqual([...ROLES].sort())
+    for (const role of ROLES) {
+      expect(typeof ROLE_HELP[role]).toBe('string')
+      expect(ROLE_HELP[role].trim().length).toBeGreaterThan(10)
+    }
+    expect(new Set(ROLES.map(role => ROLE_HELP[role])).size).toBe(ROLES.length)
   })
 })
 

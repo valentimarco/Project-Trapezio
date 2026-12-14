@@ -63,6 +63,18 @@ export const ROLES = [
   'skip',
 ] as const satisfies readonly SheetRole[]
 
+/**
+ * What each sheet role means, for the role picker's help tooltips. Derived
+ * from the backend planner: a records sheet is parsed and imported; a
+ * continuation sheet shares its parent sheet's plan; a skipped sheet imports
+ * nothing.
+ */
+export const ROLE_HELP: Record<SheetRole, string> = {
+  records: 'A normal data sheet: its rows are parsed and imported as records. Use it for any sheet that carries data to import.',
+  continuation: 'A sheet that continues another sheet: it shares its parent\'s plan (columns and defaults). Use it when the same table is split across sheets, and choose the parent sheet under Continuation of.',
+  skip: 'The sheet is ignored and no rows are imported from it. Use it for notes, pivots or empty sheets.',
+}
+
 // A member present in the generated union but missing from a list would
 // never be rendered; these assignments make that a type error.
 type MissingTarget = Exclude<Target, (typeof TARGETS)[number]>
