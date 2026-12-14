@@ -6,6 +6,7 @@ import { useMatchDraft } from '~/composables/useMatchDraft'
 import {
   MATCH_DRAFT_VERSION,
   type MatchDraft,
+  type MatchDraftMode,
   type MatchDraftTarget,
   type MatchDraftValue,
 } from '~/utils/matchDraft'
@@ -16,14 +17,16 @@ import { decisionTargetLabel, suggestionLabel, type MatchChoice } from '~/utils/
  * name and its spelling variants, the row count, the current decision, the
  * server's suggestions, and the three actions.
  *
- * Link takes an existing-entity suggestion or a searched client / candidate
- * / account manager; Create opens the attribute form; Merge takes an in-file
- * suggestion or another match of the same entity. Every action emits one
+ * Three panels, one open at a time (`mode`): Link takes an existing-entity
+ * suggestion or a searched client / candidate / account manager; Create is
+ * the attribute form; Merge takes an in-file suggestion or another match of
+ * the same entity. Each panel has its own action. Every action emits one
  * decision, and the card only displays the parent's pending state and error.
  *
- * Selections and create-form values are saved to the match's localStorage
- * draft as they change (typing debounced) and restored on mount; a saved
- * decision clears the draft because the server now holds it.
+ * The open panel, selections and create-form values live in the
+ * `matchDrafts` store, which writes them to localStorage as they change
+ * (typing debounced) and restores them on mount; a saved decision clears the
+ * draft because the server now holds it.
  */
 
 export interface MatchCardError {
@@ -65,7 +68,17 @@ const confirm = useConfirm()
 const savedDraft = useMatchDraft(props.importId, props.match.id)
 const restored = savedDraft.draft.value
 
-const creating = ref(restored?.create?.open ?? false)
+const mode = ref<MatchDraftMode>(restored?.mode ?? (restored?.create?.open ? 'create' : 'link'))
+const creating = computed(() => mode.value === 'create')
+const modeItems = [
+  { label: 'Link existing', value: 'link', icon: 'i-lucide-link' },
+  { label: 'Create new', value: 'create', icon: 'i-lucide-plus' },
+  { label: 'Merge into another', value: 'merge', icon: 'i-lucide-merge' },
+]
+const modeTab = computed({
+  get: () => mode.value,
+  set: (value: string | number) => { mode.value = value as MatchDraftMode },
+})
 const createValues = ref<Record<string, MatchDraftValue> | undefined>(
   restored?.create?.values ? { ...restored.create.values } : undefined,
 )
@@ -81,6 +94,19 @@ const suggestionItems = computed(() => props.match.suggestions.map(s => ({
   label: suggestionLabel(s, id => props.matchName?.(id)),
   value: suggestionKey(s),
 })))
+
+const linkSuggestionItems = computed(() => suggestionItems.value.filter(item => item.value.startsWith('existing:')))
+const mergeSuggestionItems = computed(() => suggestionItems.value.filter(item => item.value.startsWith('file:')))
+
+/** The radio of each panel only shows its own kind of suggestion. */
+const linkSuggestion = computed({
+  get: () => selectedSuggestion.value.startsWith('existing:') ? selectedSuggestion.value : '',
+  set: (value: string) => { selectedSuggestion.value = value },
+})
+const mergeSuggestion = computed({
+  get: () => selectedSuggestion.value.startsWith('file:') ? selectedSuggestion.value : '',
+  set: (value: string) => { selectedSuggestion.value = value },
+})
 
 const chosen = computed(() => props.match.suggestions.find(s => suggestionKey(s) === selectedSuggestion.value))
 const linkFromSuggestion = computed(() => chosen.value?.id ?? undefined)
@@ -178,20 +204,20 @@ const mergeId = computed<string | undefined>({
 })
 const mergeTargetId = computed(() => mergePick.value?.id ?? mergeFromSuggestion.value)
 
-// One target at a time: a picked search result clears the suggestion and the
-// other picker, and a chosen suggestion clears both searches.
+// One target per panel: a suggestion and a searched pick of the same panel
+// replace each other (the Link and Merge panels do not touch each other).
 watch(selectedSuggestion, (value) => {
   if (!value) return
-  linkPick.value = undefined
-  mergePick.value = undefined
+  if (value.startsWith('existing:')) linkPick.value = undefined
+  else mergePick.value = undefined
 })
 
 watch(linkPick, (value) => {
-  if (value) selectedSuggestion.value = ''
+  if (value && selectedSuggestion.value.startsWith('existing:')) selectedSuggestion.value = ''
 })
 
 watch(mergePick, (value) => {
-  if (value) selectedSuggestion.value = ''
+  if (value && selectedSuggestion.value.startsWith('file:')) selectedSuggestion.value = ''
 })
 
 // -- Persisted draft -----------------------------------------------------
@@ -208,6 +234,10 @@ function cloneValues(values: Record<string, MatchDraftValue>): Record<string, Ma
 function snapshotDraft(): MatchDraft | null {
   const draft: MatchDraft = { version: MATCH_DRAFT_VERSION }
   let hasValue = false
+  if (mode.value !== 'link') {
+    draft.mode = mode.value
+    hasValue = true
+  }
   if (selectedSuggestion.value) {
     draft.suggestion = selectedSuggestion.value
     hasValue = true
@@ -240,7 +270,7 @@ function persistLater(): void {
   else savedDraft.clear()
 }
 
-watch([selectedSuggestion, linkPick, mergePick, creating], persistNow, { flush: 'sync' })
+watch([selectedSuggestion, linkPick, mergePick, mode], persistNow, { flush: 'sync' })
 watch(createValues, persistLater, { flush: 'sync' })
 
 function onCreateValues(values: Record<string, MatchDraftValue>): void {
@@ -279,16 +309,12 @@ function merge(): void {
   if (id) void choose({ kind: 'merge', mergedInto: id })
 }
 
-function create(): void {
-  creating.value = true
-}
-
 /** The form closes only when the parent reports the create saved. */
 async function saveCreate(attributes: Record<string, unknown>): Promise<void> {
   const result = await requestDecision({ kind: 'create', attributes }, false)
   if (result.ok) {
-    creating.value = false
-    // Setting `creating` writes once through the sync watcher; clear last so
+    mode.value = 'link'
+    // Setting `mode` writes once through the sync watcher; clear last so
     // the saved decision leaves no draft behind.
     savedDraft.clear()
   }
@@ -361,13 +387,15 @@ const errorOpen = computed(() => !!props.error && (errorLines.value.length > 0 |
         </span>
       </div>
 
-      <URadioGroup
-        v-if="suggestionItems.length"
-        v-model="selectedSuggestion"
-        :items="suggestionItems"
-      />
+      <UTabs v-model="modeTab" :items="modeItems" size="sm" :content="false" />
 
-      <div class="flex flex-col gap-2 sm:flex-row">
+      <div v-if="mode === 'link'" class="space-y-3">
+        <URadioGroup
+          v-if="linkSuggestionItems.length"
+          v-model="linkSuggestion"
+          legend="Suggested matches"
+          :items="linkSuggestionItems"
+        />
         <div class="w-full sm:w-72">
           <USelectMenu
             v-model="linkId"
@@ -385,51 +413,46 @@ const errorOpen = computed(() => !!props.error && (errorLines.value.length > 0 |
             {{ linkError }}
           </p>
         </div>
-        <USelectMenu
-          v-model="mergeId"
-          :items="mergeItems"
-          value-key="value"
-          placeholder="Merge into another match"
-          aria-label="Merge into another match"
-          class="w-full sm:w-64"
-        />
-      </div>
-
-      <UFieldGroup>
         <UButton
           label="Link"
           :disabled="pending || !linkTargetId"
           :loading="pending && pendingAction === 'link'"
           @click="link()"
         />
-        <UButton
-          label="Create"
-          color="neutral"
-          variant="outline"
-          :disabled="pending"
-          @click="create()"
+      </div>
+
+      <div v-else-if="mode === 'merge'" class="space-y-3">
+        <URadioGroup
+          v-if="mergeSuggestionItems.length"
+          v-model="mergeSuggestion"
+          legend="Same name found in this file"
+          :items="mergeSuggestionItems"
+        />
+        <USelectMenu
+          v-model="mergeId"
+          :items="mergeItems"
+          value-key="value"
+          placeholder="Merge into another match"
+          aria-label="Merge into another match"
+          class="w-full sm:w-72"
         />
         <UButton
           label="Merge"
-          color="neutral"
-          variant="outline"
           :disabled="pending || !mergeTargetId"
           :loading="pending && pendingAction === 'merge'"
           @click="merge()"
         />
-      </UFieldGroup>
+      </div>
 
-      <template v-if="creating">
-        <USeparator />
-        <CreateAttributes
-          :entity="match.entity"
-          :attributes="createValues ?? match.attributes"
-          :loading="pending && pendingAction === 'create'"
-          @update:values="onCreateValues"
-          @save="saveCreate"
-          @cancel="creating = false"
-        />
-      </template>
+      <CreateAttributes
+        v-else
+        :entity="match.entity"
+        :attributes="createValues ?? match.attributes"
+        :loading="pending && pendingAction === 'create'"
+        @update:values="onCreateValues"
+        @save="saveCreate"
+        @cancel="mode = 'link'"
+      />
 
       <UAlert
         v-if="match.entity === 'client' && (creating || match.decision === 'create')"

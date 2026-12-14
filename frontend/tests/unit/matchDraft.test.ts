@@ -154,3 +154,10 @@ describe('storage failures', () => {
     expect(() => clearImportMatchDrafts(IMPORT, storage)).not.toThrow()
   })
 })
+
+describe('draft mode', () => {
+  it('round-trips the open panel and ignores an unknown mode', () => {
+    expect(parseMatchDraft('{"version":1,"mode":"merge"}')).toEqual({ version: 1, mode: 'merge' })
+    expect(parseMatchDraft('{"version":1,"mode":"nope","suggestion":"existing:x"}')).toEqual({ version: 1, suggestion: 'existing:x' })
+  })
+})

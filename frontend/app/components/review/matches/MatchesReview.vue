@@ -6,7 +6,7 @@ import { useActionError } from '~/composables/useActionError'
 import { useMatchDecisions } from '~/composables/useMatchDecisions'
 import { ApiError } from '~/utils/apiError'
 import { pickDemoChoice } from '~/utils/demoAcceptAll' // TODO(demo): remove
-import { clearImportMatchDrafts, clearMatchDraft } from '~/utils/matchDraft'
+import { useMatchDraftsStore } from '~/stores/matchDrafts'
 import {
   decisionInput,
   normalizeMatchStage,
@@ -70,6 +70,7 @@ const { api, unwrap } = useApi()
 const queryCache = useQueryCache()
 const toast = useToast()
 const onActionError = useActionError(() => props.importId)
+const matchDrafts = useMatchDraftsStore()
 const route = useRoute()
 const router = useRouter()
 
@@ -235,7 +236,7 @@ function retryMatches(): void {
 let diffStarted = false
 
 onUnmounted(() => {
-  if (diffStarted) clearImportMatchDrafts(props.importId)
+  if (diffStarted) matchDrafts.clearImport(props.importId)
 })
 
 // -- TODO(demo): DELETE this block, the button below, utils/demoAcceptAll.ts
@@ -279,7 +280,7 @@ async function acceptAllDemo(): Promise<void> {
       params: { path: { id: props.importId } },
       body: { decisions: decisions.map(item => item.input) },
     }))
-    for (const { match } of decisions) clearMatchDraft(props.importId, match.id)
+    for (const { match } of decisions) matchDrafts.clear(props.importId, match.id)
     toast.add({ title: `Accepted ${decisions.length} of ${targets.length} matches`, color: 'success' })
     queryCache.invalidateQueries({ key: qk.imports.matches(props.importId) as EntryKey })
     queryCache.invalidateQueries({ key: qk.imports.one(props.importId) as EntryKey })
@@ -306,7 +307,7 @@ async function startDiff(): Promise<void> {
   try {
     await unwrap(api.POST('/imports/{id}/diff', { params: { path: { id: props.importId } } }))
     diffStarted = true
-    clearImportMatchDrafts(props.importId)
+    matchDrafts.clearImport(props.importId)
     toast.add({ title: 'Diff started', color: 'success' })
     queryCache.invalidateQueries({ key: qk.imports.one(props.importId) as EntryKey })
   } catch (e) {

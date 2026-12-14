@@ -14,9 +14,11 @@ describe('pickDemoChoice', () => {
     expect(choice).toEqual({ kind: 'link', matchedId: 'e1' })
   })
 
-  it('merges into an in-file suggestion, never into itself', () => {
-    const suggestions = [{ in_file_match_id: 'm2', name: 'B' }, { in_file_match_id: 'm1', name: 'self' }] as Match['suggestions']
-    expect(pickDemoChoice(match(suggestions), [], () => 0.99)).toEqual({ kind: 'merge', mergedInto: 'm2' })
+  it('never merges: in-file suggestions are ignored (a bulk PUT with chained merges is rejected whole)', () => {
+    const suggestions = [{ in_file_match_id: 'm2', name: 'B' }, { id: 'e9', name: 'C' }] as Match['suggestions']
+    for (const roll of [0, 0.5, 0.99]) {
+      expect(pickDemoChoice(match(suggestions), [], () => roll)).toEqual({ kind: 'link', matchedId: 'e9' })
+    }
   })
 
   it('picks by the random value across suggestions', () => {
@@ -25,8 +27,10 @@ describe('pickDemoChoice', () => {
     expect(pickDemoChoice(match(suggestions), [], () => 0.99)).toEqual({ kind: 'link', matchedId: 'e2' })
   })
 
-  it('falls back to the entity list when there is no suggestion', () => {
+  it('falls back to the entity list when there is no existing suggestion', () => {
     expect(pickDemoChoice(match([]), ['a', 'b'], () => 0.6)).toEqual({ kind: 'link', matchedId: 'b' })
+    const onlyInFile = [{ in_file_match_id: 'm2' }] as Match['suggestions']
+    expect(pickDemoChoice(match(onlyInFile), ['a'], () => 0)).toEqual({ kind: 'link', matchedId: 'a' })
   })
 
   it('returns null when nothing can be picked', () => {

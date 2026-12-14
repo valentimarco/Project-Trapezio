@@ -23,8 +23,13 @@ export interface MatchDraftCreate {
   values?: Record<string, MatchDraftValue>
 }
 
+/** Which of the card's three panels was open. */
+export type MatchDraftMode = 'link' | 'create' | 'merge'
+
 export interface MatchDraft {
   version: typeof MATCH_DRAFT_VERSION
+  /** The open panel; absent in drafts saved before panels existed. */
+  mode?: MatchDraftMode
   /** The picked suggestion's key, as in `suggestionKey`. */
   suggestion?: string
   link?: MatchDraftTarget
@@ -110,6 +115,9 @@ export function parseMatchDraft(raw: string | null): MatchDraft | null {
   if (!isRecord(parsed) || parsed.version !== MATCH_DRAFT_VERSION) return null
 
   const draft: MatchDraft = { version: MATCH_DRAFT_VERSION }
+  if (parsed.mode === 'link' || parsed.mode === 'create' || parsed.mode === 'merge') {
+    draft.mode = parsed.mode
+  }
   if (typeof parsed.suggestion === 'string' && parsed.suggestion !== '') {
     draft.suggestion = parsed.suggestion
   }
@@ -124,6 +132,7 @@ export function parseMatchDraft(raw: string | null): MatchDraft | null {
 
 function serializeMatchDraft(draft: MatchDraft): string {
   const out: Record<string, unknown> = { version: MATCH_DRAFT_VERSION }
+  if (draft.mode) out.mode = draft.mode
   if (draft.suggestion) out.suggestion = draft.suggestion
   if (draft.link) out.link = { id: draft.link.id, label: draft.link.label }
   if (draft.merge) out.merge = { id: draft.merge.id, label: draft.merge.label }

@@ -6,9 +6,12 @@ import type { MatchChoice } from '~/utils/matches'
  * the "Accept all (demo)" button and `acceptAllDemo` in MatchesReview.vue.
  * Demo-only shortcut, not part of the product design.
  *
- * One random decision per match: a random suggestion (an existing entity
- * becomes a link, an in-file match a merge); with no suggestion, a random
- * entity from `entityIds` (a link). `null` when there is nothing to pick.
+ * One random LINK per match: a random suggested existing entity; with no
+ * suggestion, a random entity from `entityIds`; `null` when there is nothing
+ * to pick. Merges are never picked on purpose: the API applies a bulk PUT in
+ * order and rejects the WHOLE batch when a merge targets a match that an
+ * earlier decision of the same batch turned into a merge (measured: ~30% of
+ * random batches on a real page failed with `merge_target`).
  */
 export function pickDemoChoice(
   match: Match,
@@ -19,9 +22,6 @@ export function pickDemoChoice(
 
   for (const suggestion of match.suggestions) {
     if (suggestion.id) options.push({ kind: 'link', matchedId: suggestion.id })
-    else if (suggestion.in_file_match_id && suggestion.in_file_match_id !== match.id) {
-      options.push({ kind: 'merge', mergedInto: suggestion.in_file_match_id })
-    }
   }
 
   if (!options.length) {
