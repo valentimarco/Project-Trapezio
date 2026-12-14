@@ -60,7 +60,8 @@ function nowIso(): string {
   return new Date().toISOString()
 }
 
-function intParam(url: URL, name: string, fallback: number): number {
+/** Parses a non-negative integer query parameter (`limit`, `offset`). Exported for the billing handlers. */
+export function intParam(url: URL, name: string, fallback: number): number {
   const raw = url.searchParams.get(name)
   if (raw === null) return fallback
   const v = Number(raw)
@@ -76,8 +77,8 @@ async function realRes(deps: PassthroughDeps, req: Request): Promise<Response | 
   }
 }
 
-/** The error envelope of the API contract, with the CORS the mock must add itself. */
-function errorJson(request: Request, status: number, code: string, message: string, details?: unknown): Response {
+/** The error envelope of the API contract, with the CORS the mock must add itself. Exported for the billing handlers. */
+export function errorJson(request: Request, status: number, code: string, message: string, details?: unknown): Response {
   return HttpResponse.json(
     { error: { code, message, ...(details !== undefined ? { details } : {}) } },
     { status, headers: corsHeaders(request) },
@@ -99,7 +100,9 @@ function decorate(c: UndecoratedClient, db: MockDb): Client {
   return {
     ...c,
     rules_configured: rules?.configured ?? fixtureDefaults?.rules_configured ?? false,
-    template_id: rules?.template_id ?? fixtureDefaults?.template_id ?? null,
+    // An explicit `template_id: null` from a rules save means "the
+    // default template" — it must not resurrect the seed's value.
+    template_id: rules !== undefined ? rules.template_id : fixtureDefaults?.template_id ?? null,
     created_by_import_id: db.clients[c.id]?.created_by_import_id ?? null,
   }
 }

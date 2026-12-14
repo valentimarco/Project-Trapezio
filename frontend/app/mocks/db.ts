@@ -1,5 +1,10 @@
 import type { BillingRun, Client, Invoice, InvoiceTemplate, Notification, RuleSet, Settings } from '~/types'
 import { fixtureClients } from './fixtures/clients'
+import { fixtureScenarios } from './fixtures/invoices'
+import { fixtureRules } from './fixtures/rules'
+import { fixtureRun1 } from './fixtures/runs'
+import { fixtureSettings } from './fixtures/settings'
+import { fixtureTemplates } from './fixtures/templates'
 import { DB_VERSION, readPersisted, writePersisted } from './persist'
 
 /** Where an invoice goes after a user action — the only transitions the mocks know. */
@@ -10,6 +15,12 @@ export interface Scenario {
   current: Invoice
   next: Partial<Record<ScenarioStep, Invoice>>
   sendOutcome?: 'ok' | 'fail'
+  /**
+   * The literal HTML `GET /invoices/{id}/preview` (and the template
+   * preview with `invoice_id`) serves — the invoice rendered with its
+   * template, written by hand like every other fixture value.
+   */
+  previewHtml?: string
 }
 
 /**
@@ -51,32 +62,38 @@ function isMockDb(v: unknown): v is MockDb {
 }
 
 /**
- * The seed: the six fixture clients, empty everything else, and agency
- * settings that already carry the address invoices are sent to.
+ * The seed: the six fixture clients, their scripted invoice scenarios,
+ * their rule sets, the two templates, the past billing run RUN-1, and
+ * agency settings that already carry the address invoices are sent to.
  */
 export function defaultSeed(): MockDb {
   return {
-    scenarios: {},
+    scenarios: Object.fromEntries(fixtureScenarios.map(s => [s.current.id, structuredClone(s)])),
     clients: Object.fromEntries(structuredClone(fixtureClients).map(c => [c.id, c])),
-    rules: {},
-    templates: {},
-    runs: [],
+    rules: Object.fromEntries(fixtureRules.map(r => [r.client_id, structuredClone(r)])),
+    templates: Object.fromEntries(fixtureTemplates.map(t => [t.id, structuredClone(t)])),
+    runs: [structuredClone(fixtureRun1)],
     notifications: [],
     processedImports: [],
-    settings: {
-      agency_name: 'Gyver Recruiting',
-      agency_email: 'fatture@agency.example',
-      agency_address: null,
-      agency_vat_number: null,
-      logo_data_url: null,
-      updated_at: null,
-    },
+    settings: { ...fixtureSettings },
   }
 }
 
 /** A private deep copy of the seed: mutating the db never touches the seed or the fixtures. */
 export function createDb(seed: MockDb): MockDb {
   return structuredClone(seed)
+}
+
+/**
+ * The seam every mock handler factory works through — the same shape
+ * the pass-through handlers take (`PassthroughDeps`): `realFetch`
+ * performs a request against the real API (the browser default is
+ * `req => fetch(bypass(req))`; tests substitute a map-serving fake),
+ * `db` returns the live mock db.
+ */
+export interface MockDeps {
+  realFetch: (req: Request) => Promise<Response>
+  db: () => MockDb
 }
 
 /** Reads the persisted db; missing, corrupt or version-mismatched storage falls back to a fresh seed. */

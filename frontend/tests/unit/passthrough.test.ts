@@ -3,6 +3,7 @@ import type { HttpHandler } from 'msw'
 import { createPassthroughHandlers } from '../../app/mocks/handlers/passthrough'
 import { loadDb, resetDb, testDb } from '../../app/mocks/db'
 import { fixtureClients } from '../../app/mocks/fixtures/clients'
+import { mswFetch } from './helpers/mswFetch'
 import type { Notification, Placement } from '../../app/types'
 
 const API = 'http://localhost:8080'
@@ -53,18 +54,14 @@ function json(body: unknown, status = 200): Response {
 
 const handlers: HttpHandler[] = createPassthroughHandlers({ realFetch: fakeReal, db: testDb })
 
-/** Dispatches to the first matching mock handler, like msw's network layer. */
-async function mswFetch(input: string, init?: RequestInit): Promise<Response> {
-  const request = new Request(input, init)
-  for (const handler of handlers) {
-    const result = await handler.run({ request, requestId: 'passthrough-test' })
-    if (result) return result.response
-  }
-  throw new Error(`[passthrough.test] no mock handler matched ${request.method} ${request.url}`)
-}
-
-/** Shadows the global `fetch`: the brief's test bodies read `fetch(...)` verbatim. */
-const fetch = mswFetch
+/**
+ * Dispatches to the first matching mock handler, like msw's network
+ * layer — the shared `mswFetch` helper (see its file, and the note in
+ * passthrough.test's header, for why `setupServer` cannot be used under
+ * the bun runner). Shadows the global `fetch`: the test bodies read
+ * `fetch(...)` verbatim.
+ */
+const fetch = (input: string, init?: RequestInit) => mswFetch(handlers, input, init)
 
 /** openapi.yaml's `Client` — what the real API serves, without the billing fields. */
 type RealClient = { id: string; name: string; fee_percentage: string; billing_config: Record<string, unknown>; created_at: string; updated_at: string }
@@ -210,12 +207,12 @@ describe('passthrough handlers', () => {
   })
 
   it('DELETE on a fixture client answers 409 in_use with the invoice count', async () => {
-    const fixtureId = fixtureClients[1]!.id
+    const fixtureId = fixtureClients[1]!.id // Beta: one scripted invoice references it
     const res = await fetch(`${API}/clients/${fixtureId}`, { method: 'DELETE' })
     expect(res.status).toBe(409)
     const body = await res.json() as { error: { code: string; details: { resource: string; count: number }[] } }
     expect(body.error.code).toBe('in_use')
-    expect(body.error.details).toEqual([{ resource: 'invoices', count: 0 }])
+    expect(body.error.details).toEqual([{ resource: 'invoices', count: 1 }])
   })
 
   it('read-one on a mock id marks it read without touching the real API', async () => {

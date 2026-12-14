@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import { advance, createDb, defaultSeed, loadDb, resetDb, saveDb, testDb } from '../../app/mocks/db'
 import type { MockDb, ScenarioStep } from '../../app/mocks/db'
+import { INV_B } from '../../app/mocks/fixtures/invoices'
 import type { Invoice } from '../../app/types'
 
 const t = '2026-12-13T10:00:00Z'
@@ -114,7 +115,7 @@ describe('mock db', () => {
     expect(seedDb.scenarios.v1!.current.status).toBe('blocked')
   })
 
-  it('the default seed holds the six fixture clients and the agency settings', () => {
+  it('the default seed holds the six fixture clients, their scenarios, rules, templates, the past run and the agency settings', () => {
     const db = defaultSeed()
     expect(Object.keys(db.clients)).toHaveLength(6)
     expect(db.clients['00000000-0000-7000-8000-000000000001']).toMatchObject({ name: 'Acme S.p.A.', rules_configured: false })
@@ -128,6 +129,14 @@ describe('mock db', () => {
       updated_at: null,
     })
     expect(db.processedImports).toEqual([])
-    expect(db.scenarios).toEqual({})
+    // Task 7's growth: the six scripted scenarios (Beta's blocked one here),
+    // five configured rule sets (Acme has none), two templates, RUN-1.
+    expect(Object.keys(db.scenarios)).toHaveLength(6)
+    expect(db.scenarios[INV_B]!.current).toMatchObject({ status: 'blocked', total: '0.00' })
+    expect(Object.keys(db.rules)).toHaveLength(5)
+    expect(Object.values(db.rules).every(r => r.configured)).toBe(true)
+    expect(Object.keys(db.templates)).toHaveLength(2)
+    expect(db.runs).toHaveLength(1)
+    expect(db.runs[0]).toMatchObject({ status: 'completed', trigger: 'import_commit' })
   })
 })

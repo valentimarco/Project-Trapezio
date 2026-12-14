@@ -1,7 +1,8 @@
 import { saveDb, testDb } from './db'
 import { useEventsStore } from '../stores/events'
 import type { GyverEvent, WireNotification } from '../utils/eventRouting'
-import type { Client, Notification } from '~/types'
+import type { NotificationKind } from '../utils/eventRouting'
+import type { ChangedEvent, Client, Notification } from '~/types'
 
 /**
  * The mock side of the event stream. The real SSE stream stays real —
@@ -13,12 +14,17 @@ import type { Client, Notification } from '~/types'
  * report, computing nothing (design, "clients_created stand-in").
  */
 
-/** A UUIDv7-shaped id for stand-in notifications: the events store compares ids as plain strings. */
+/** A UUIDv7-shaped id for anything the mock mints at runtime: notifications, rule block ids, template ids. */
 let mockIdSeq = 0
-export function mockNotificationId(): string {
+export function mockUuid7(): string {
   const ts = Date.now().toString(16).padStart(12, '0')
   const rand = (++mockIdSeq).toString(16).padStart(12, '0')
   return `${ts.slice(0, 8)}-${ts.slice(8)}-7000-8000-${rand}`
+}
+
+/** A UUIDv7-shaped id for stand-in notifications: the events store compares ids as plain strings. */
+export function mockNotificationId(): string {
+  return mockUuid7()
 }
 
 /**
@@ -41,6 +47,25 @@ export function mockEmit(e: GyverEvent): void {
   } catch {
     // No active pinia (a node test, or before install): the notification
     // is still stored above; only the live routing is skipped.
+  }
+}
+
+/** A `changed` event for the mock emitter (transient, never stored). */
+export function changedEvent(resource: ChangedEvent['resource'], ids?: string[]): GyverEvent {
+  return { type: 'changed', data: { resource, ...(ids ? { ids } : {}) } }
+}
+
+/**
+ * A contract notification for the mock emitter: stored by `mockEmit`
+ * and ingested `{ live: true }`. The payload's shape is the kind's
+ * (`ClientsCreatedPayload`, `BillingRunPayload`, `InvoicePayload`, …).
+ */
+export function notificationEvent(kind: NotificationKind, title: string, payload: Record<string, unknown>): GyverEvent {
+  const id = mockUuid7()
+  return {
+    type: 'notification',
+    id,
+    data: { id, kind, import_job_id: null, title, payload, read_at: null, created_at: new Date().toISOString() } as unknown as WireNotification,
   }
 }
 
