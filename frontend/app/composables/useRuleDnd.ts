@@ -1,12 +1,12 @@
 import { ref, type Ref } from 'vue'
 import type { Rule } from '~/types'
-import { moveRule } from '~/utils/rules'
 
 /**
  * The drag-and-drop adapter for the ordered rule blocks: native HTML5
  * events only (no library). `dragStart` remembers the source index,
- * `dragOver` accepts the drop, and `drop` moves the block through the same
- * `moveRule` the up/down buttons use. Up/down remain the keyboard path.
+ * `dragOver` accepts the drop, and `drop` calls `onMove` (the tab's single
+ * move function, shared with the up/down buttons) with the clamped indices.
+ * Up/down remain the keyboard path.
  */
 
 /** The clamped target index for dropping `from` onto `to`; null for no source or an empty list. */
@@ -16,7 +16,7 @@ export function dropIndex(from: number | null, to: number, length: number): numb
   return Math.max(0, Math.min(length - 1, to))
 }
 
-export function useRuleDnd(rules: Ref<Rule[]>) {
+export function useRuleDnd(rules: Ref<Rule[]>, onMove: (from: number, to: number) => void) {
   const dragging = ref<number | null>(null)
   const over = ref<number | null>(null)
 
@@ -40,7 +40,7 @@ export function useRuleDnd(rules: Ref<Rule[]>) {
     over.value = null
     const target = dropIndex(from, index, rules.value.length)
     if (from === null || target === null || target === from) return
-    rules.value = moveRule(rules.value, from, target)
+    onMove(from, target)
   }
 
   function dragEnd(): void {

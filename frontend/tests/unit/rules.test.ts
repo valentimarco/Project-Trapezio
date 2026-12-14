@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { Rule, RuleSetInput, RuleType, RuleTypeInfo } from '../../app/types'
 import {
   canAdd,
+  canSaveRules,
   describeRules,
   isDirty,
   moveRule,
@@ -337,6 +338,23 @@ describe('isDirty', () => {
     const b = JSON.parse(JSON.stringify(a)) as Rule[]
     expect(isDirty(a, 'tpl', b, 'tpl')).toBe(false)
     expect(isDirty([], null, [], null)).toBe(false)
+  })
+})
+
+describe('canSaveRules', () => {
+  const none = {}
+  const someErrors = { 0: { emails: 'At least one email is required' } }
+
+  it.each([
+    ['saving', { saving: true, dirty: true, configured: true, errors: none }, false],
+    ['saving and unconfigured', { saving: true, dirty: true, configured: false, errors: none }, false],
+    ['clean and configured', { saving: false, dirty: false, configured: true, errors: none }, false],
+    ['clean and unconfigured', { saving: false, dirty: false, configured: false, errors: none }, true],
+    ['dirty with validation errors', { saving: false, dirty: true, configured: true, errors: someErrors }, false],
+    ['dirty with validation errors and unconfigured', { saving: false, dirty: true, configured: false, errors: someErrors }, false],
+    ['dirty with no validation errors', { saving: false, dirty: true, configured: true, errors: none }, true],
+  ])('%s → %s', (_label, state, expected) => {
+    expect(canSaveRules(state)).toBe(expected)
   })
 })
 

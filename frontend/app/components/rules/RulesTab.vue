@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { useQuery, useQueryCache, type EntryKey } from '@pinia/colada'
 import type { InvoiceTemplate, Rule, RuleSet, RuleType, RuleTypeInfo } from '~/types'
+import { useRuleList } from '~/composables/useRuleList'
+import { useRulesSave } from '~/composables/useRulesSave'
 import { ApiError } from '~/utils/apiError'
 import { qk } from '~/utils/queryKeys'
 import {
+  canSaveRules,
   isDirty,
-  moveRule,
-  newRule,
   ruleFieldErrors,
   rulesToInput,
   validateRules,
@@ -68,12 +69,12 @@ const templatesHint = computed(() => {
   return undefined
 })
 
-const rules = ref<Rule[]>([])
+const { rules, serverErrors, clearErrors, setErrors, add, remove, move, dnd } = useRuleList()
+const { dragging, dragStart, dragOver, drop, dragEnd } = dnd
 const templateId = ref<string | null>(null)
 const baselineRules = ref<Rule[]>([])
 const baselineTemplateId = ref<string | null>(null)
 const seededFor = ref<string | null>(null)
-const serverErrors = ref<Record<number, Record<string, string>>>({})
 
 function cloneRules(list: Rule[]): Rule[] {
   return JSON.parse(JSON.stringify(list)) as Rule[]
@@ -84,7 +85,7 @@ function seedFrom(set: RuleSet): void {
   templateId.value = set.template_id
   baselineRules.value = cloneRules(set.rules)
   baselineTemplateId.value = set.template_id
-  serverErrors.value = {}
+  clearErrors()
   seededFor.value = props.clientId
 }
 
@@ -97,7 +98,7 @@ watch([() => props.clientId, () => ruleSet.value], ([clientId, set]) => {
     templateId.value = null
     baselineRules.value = []
     baselineTemplateId.value = null
-    serverErrors.value = {}
+    clearErrors()
     seededFor.value = null
   }
   if (!set || set.client_id !== clientId) return
@@ -116,12 +117,14 @@ const dirty = computed(() => isDirty(
 ))
 
 const validationErrors = computed(() => validateRules(rules.value))
-const hasValidationErrors = computed(() => Object.keys(validationErrors.value).length > 0)
 
 const saving = ref(false)
-const canSave = computed(() =>
-  !saving.value && !hasValidationErrors.value && (dirty.value || unconfigured.value),
-)
+const canSave = computed(() => canSaveRules({
+  saving: saving.value,
+  dirty: dirty.value,
+  configured: configured.value,
+  errors: validationErrors.value,
+}))
 const saveLabel = computed(() => (rules.value.length === 0 ? 'Save (no rules)' : 'Save rules'))
 
 const topError = computed(() => serverErrors.value[-1]?._ ?? '')
@@ -137,29 +140,14 @@ function infoFor(type: RuleType): RuleTypeInfo | undefined {
   return typeInfoMap.value.get(type)
 }
 
-const { dragging, dragStart, dragOver, drop, dragEnd } = useRuleDnd(rules)
 const root = ref<HTMLFormElement | null>(null)
 
 async function addRule(type: RuleType): Promise<void> {
-  rules.value = [...rules.value, newRule(type)]
-  serverErrors.value = {}
-  const index = rules.value.length - 1
+  const index = add(type)
   await nextTick()
   const element = root.value?.querySelector<HTMLElement>(`[data-rule-index="${index}"]`)
   element?.scrollIntoView({ block: 'nearest' })
   element?.focus()
-}
-
-function removeRule(index: number): void {
-  rules.value = rules.value.filter((_, i) => i !== index)
-  serverErrors.value = {}
-}
-
-function move(from: number, to: number): void {
-  const next = moveRule(rules.value, from, to)
-  if (next === rules.value) return
-  rules.value = next
-  serverErrors.value = {}
 }
 
 function discard(): void {
@@ -169,7 +157,7 @@ function discard(): void {
 async function save(): Promise<void> {
   if (saving.value) return
   saving.value = true
-  serverErrors.value = {}
+  clearErrors()
   try {
     const response = await unwrap(billing.PUT('/clients/{id}/rules', {
       params: { path: { id: props.clientId } },
@@ -183,7 +171,7 @@ async function save(): Promise<void> {
   } catch (error) {
     if (error instanceof ApiError) {
       if ((error.status === 400 || error.status === 422) && Object.keys(error.ui.fields).length > 0) {
-        serverErrors.value = ruleFieldErrors(error.ui.fields)
+        setErrors(ruleFieldErrors(error.ui.fields))
       } else {
         toast.add({ title: error.ui.message, color: 'error' })
       }
@@ -195,9 +183,10 @@ async function save(): Promise<void> {
   }
 }
 
+const { submit } = useRulesSave({ canSave: () => canSave.value, save })
+
 function onSubmit(): void {
-  if (saving.value || (!dirty.value && !unconfigured.value)) return
-  void save()
+  void submit()
 }
 
 function retry(): void {
@@ -265,7 +254,7 @@ function retry(): void {
                 :total="rules.length"
                 :info="infoFor(rule.type)"
                 :errors="errorsFor(index)"
-                @remove="removeRule(index)"
+                @remove="remove(index)"
                 @move-up="move(index, index - 1)"
                 @move-down="move(index, index + 1)"
                 @drag-start="event => dragStart(index, event)"
@@ -317,7 +306,7 @@ function retry(): void {
         :loading="saving"
         :disabled="!canSave"
         :label="saveLabel"
-        @click="save"
+        @click="submit"
       />
     </div>
   </form>

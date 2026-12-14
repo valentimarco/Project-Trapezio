@@ -236,3 +236,18 @@ function deepEqual(a: unknown, b: unknown): boolean {
 export function isDirty(a: Rule[], aTemplate: string | null, b: Rule[], bTemplate: string | null): boolean {
   return aTemplate !== bTemplate || !deepEqual(a, b)
 }
+
+/**
+ * The single Save predicate: the button's disabled state and Enter/form
+ * submission both use it, so the two paths can never disagree.
+ */
+export function canSaveRules(state: {
+  saving: boolean
+  dirty: boolean
+  configured: boolean
+  errors: Record<number, Record<string, string>>
+}): boolean {
+  return !state.saving
+    && Object.keys(state.errors).length === 0
+    && (state.dirty || !state.configured)
+}
