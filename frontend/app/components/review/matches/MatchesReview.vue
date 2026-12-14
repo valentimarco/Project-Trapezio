@@ -226,10 +226,14 @@ function retryMatches(): void {
   queryCache.invalidateQueries({ key: qk.imports.matches(props.importId) as EntryKey })
 }
 
-// Leaving the review (the import moved on to diff) drops its drafts. The
-// parent `unmounted` hook runs after the cards flushed their pending writes.
+// Drafts survive leaving the page and coming back (the import is still in
+// review). Only once the diff has started are they dropped; the `unmounted`
+// hook runs after the cards flushed their pending writes, so nothing is
+// written back after the clear.
+let diffStarted = false
+
 onUnmounted(() => {
-  clearImportMatchDrafts(props.importId)
+  if (diffStarted) clearImportMatchDrafts(props.importId)
 })
 
 // -- The diff ------------------------------------------------------------
@@ -243,6 +247,7 @@ async function startDiff(): Promise<void> {
 
   try {
     await unwrap(api.POST('/imports/{id}/diff', { params: { path: { id: props.importId } } }))
+    diffStarted = true
     clearImportMatchDrafts(props.importId)
     toast.add({ title: 'Diff started', color: 'success' })
     queryCache.invalidateQueries({ key: qk.imports.one(props.importId) as EntryKey })
