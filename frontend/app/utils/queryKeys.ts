@@ -1,0 +1,57 @@
+/**
+ * Every query key of the app, in one place ("Frontend architecture":
+ * every query has a key and the event dispatcher invalidates keys).
+ *
+ * Plain string arrays — Pinia Colada keys are JSON values and an event
+ * action carries the same array it wants invalidated. A list key is a
+ * prefix of its detail keys, so invalidating `qk.imports.all` also
+ * refreshes every open import (`['imports', id]`, …) with it.
+ */
+export const qk = {
+  imports: {
+    /** `GET /imports` — the list, and the prefix of every import query. */
+    all: ['imports'],
+    /** `GET /imports/{id}` — the flow header, counters and report. */
+    one: (id: string) => ['imports', id],
+    /** `GET /imports/{id}/plan` (paginated by sheet). */
+    plan: (id: string) => ['imports', id, 'plan'],
+    /** `GET /imports/{id}/matches`. */
+    matches: (id: string) => ['imports', id, 'matches'],
+    /** `GET /imports/{id}/rows`. */
+    rows: (id: string) => ['imports', id, 'rows'],
+    /** `GET /imports/{id}/conflicts`. */
+    conflicts: (id: string) => ['imports', id, 'conflicts'],
+  },
+  /** `GET /dashboard`. */
+  dashboard: ['dashboard'],
+  /** `GET /notifications`. */
+  notifications: ['notifications'],
+  clients: {
+    /** `GET /clients` — the list, and the prefix of the client queries. */
+    all: ['clients'],
+    /** `GET /clients/{id}`. */
+    one: (id: string) => ['clients', id],
+    /** `GET/PUT /clients/{id}/rules`. */
+    rules: (id: string) => ['clients', id, 'rules'],
+  },
+  /** `GET /candidates`. */
+  candidates: { all: ['candidates'] },
+  /** `GET /placements`. */
+  placements: { all: ['placements'] },
+  invoices: {
+    /** `GET /invoices` — the list, and the prefix of the invoice queries. */
+    all: ['invoices'],
+    /** `GET/PATCH /invoices/{id}` — the editor. */
+    one: (id: string) => ['invoices', id],
+  },
+  /** `GET /billing-runs`. */
+  runs: { all: ['billing-runs'] },
+  templates: {
+    /** `GET /invoice-templates`. */
+    all: ['templates'],
+    /** `GET/PUT /invoice-templates/{id}`. */
+    one: (id: string) => ['templates', id],
+  },
+  /** `GET/PUT /settings`. */
+  settings: ['settings'],
+}
