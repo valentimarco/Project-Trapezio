@@ -41,6 +41,37 @@ export interface NeedsYouSources {
   overdue: Invoice[]
 }
 
+/** The seven Home sources, as the overflow summary names them. */
+export type SourceKey = 'reviews' | 'failed' | 'clients' | 'blocked' | 'ready' | 'sendFailed' | 'overdue'
+
+export interface SourceOverflowInput {
+  key: SourceKey
+  label: string
+  loaded: number
+  total: number | undefined
+  to: string
+  /** A dashboard count that is the truth for this source (clients without rules), when loaded. */
+  knownTotal?: number
+}
+
+/**
+ * The sources whose backend total exceeds the rows loaded into the 20-per-source
+ * preview. Values are used as given (`knownTotal` wins when present); a source
+ * without a numeric total or with nothing hidden is omitted. Input order is kept.
+ */
+export function sourceOverflow(
+  sources: SourceOverflowInput[],
+): { label: string; hidden: number; to: string }[] {
+  const out: { label: string; hidden: number; to: string }[] = []
+  for (const source of sources) {
+    const total = source.knownTotal ?? source.total
+    if (typeof total !== 'number' || !Number.isFinite(total)) continue
+    if (total <= source.loaded) continue
+    out.push({ label: source.label, hidden: total - source.loaded, to: source.to })
+  }
+  return out
+}
+
 /** A detail longer than 120 characters is shortened with an ellipsis. */
 const DETAIL_MAX = 120
 

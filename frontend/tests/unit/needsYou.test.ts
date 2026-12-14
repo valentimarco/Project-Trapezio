@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Client, ImportListItem, Invoice } from '../../app/types'
-import { buildNeedsYou } from '../../app/utils/needsYou'
+import { buildNeedsYou, sourceOverflow } from '../../app/utils/needsYou'
 
 /**
  * Task 19's Home "Needs you" model: the brief's tests verbatim plus the
@@ -305,6 +305,7 @@ describe('buildNeedsYou — rulings', () => {
   })
 
   it('tolerates absent fields on old-shape items without throwing', () => {
+    // (sourceOverflow below tests the cap/overflow ruling.)
     const old = { id: 'OLD' } as unknown
     expect(() => buildNeedsYou({
       reviews: [old as ImportListItem],
@@ -327,5 +328,68 @@ describe('buildNeedsYou — rulings', () => {
     expect(r.find(x => x.id === 'BOLD')?.detail).toBe('Blocked')
     expect(r.find(x => x.id === 'SOLD')?.detail).toBe('Sending failed')
     expect(r.find(x => x.id === 'OOLD')?.detail).toBe('Due —')
+  })
+})
+
+describe('sourceOverflow', () => {
+  it('returns only sources whose backend total exceeds the loaded rows', () => {
+    expect(sourceOverflow([
+      { key: 'blocked', label: 'blocked invoices', loaded: 20, total: 32, to: '/invoices?tab=blocked' },
+      { key: 'ready', label: 'invoices ready to send', loaded: 5, total: 5, to: '/invoices?tab=ready' },
+      { key: 'overdue', label: 'overdue invoices', loaded: 4, total: 3, to: '/invoices?tab=overdue' },
+    ])).toEqual([
+      { label: 'blocked invoices', hidden: 12, to: '/invoices?tab=blocked' },
+    ])
+  })
+
+  it('ignores an undefined total', () => {
+    expect(sourceOverflow([
+      { key: 'reviews', label: 'imports need you', loaded: 20, total: undefined, to: '/imports?tab=needs' },
+      { key: 'failed', label: 'failed imports', loaded: 3, total: 9, to: '/imports?tab=failed' },
+    ])).toEqual([
+      { label: 'failed imports', hidden: 6, to: '/imports?tab=failed' },
+    ])
+  })
+
+  it('keeps the input order for several overflowing sources', () => {
+    expect(sourceOverflow([
+      { key: 'blocked', label: 'blocked invoices', loaded: 20, total: 22, to: '/invoices?tab=blocked' },
+      { key: 'sendFailed', label: 'invoices failed to send', loaded: 20, total: 25, to: '/invoices?delivery_status=failed' },
+      { key: 'overdue', label: 'overdue invoices', loaded: 20, total: 40, to: '/invoices?tab=overdue' },
+    ])).toEqual([
+      { label: 'blocked invoices', hidden: 2, to: '/invoices?tab=blocked' },
+      { label: 'invoices failed to send', hidden: 5, to: '/invoices?delivery_status=failed' },
+      { label: 'overdue invoices', hidden: 20, to: '/invoices?tab=overdue' },
+    ])
+  })
+
+  it('uses the knownTotal override for clients without rules', () => {
+    expect(sourceOverflow([
+      {
+        key: 'clients',
+        label: 'clients without rules',
+        loaded: 5,
+        total: 5,
+        knownTotal: 8,
+        to: '/clients?rules_missing=true',
+      },
+    ])).toEqual([
+      { label: 'clients without rules', hidden: 3, to: '/clients?rules_missing=true' },
+    ])
+  })
+
+  it('falls back to the list total when knownTotal is absent', () => {
+    expect(sourceOverflow([
+      {
+        key: 'clients',
+        label: 'clients without rules',
+        loaded: 5,
+        total: 7,
+        knownTotal: undefined,
+        to: '/clients?rules_missing=true',
+      },
+    ])).toEqual([
+      { label: 'clients without rules', hidden: 2, to: '/clients?rules_missing=true' },
+    ])
   })
 })
