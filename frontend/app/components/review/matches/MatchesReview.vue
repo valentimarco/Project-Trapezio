@@ -3,8 +3,9 @@ import { useQuery, useQueryCache, type EntryKey } from '@pinia/colada'
 import type { TabsItem } from '@nuxt/ui'
 import type { Match, MatchDecision, MatchEntity } from '~/types'
 import { useActionError } from '~/composables/useActionError'
+import { useMatchDecisions } from '~/composables/useMatchDecisions'
 import { ApiError } from '~/utils/apiError'
-import { decisionInput, type MatchChoice } from '~/utils/matches'
+import type { MatchChoice } from '~/utils/matches'
 import { qk } from '~/utils/queryKeys'
 
 /**
@@ -157,33 +158,28 @@ const emptyDescription = computed(() =>
 )
 
 // -- Decisions -----------------------------------------------------------
-const pendingMatchId = ref<string | null>(null)
-const pendingKind = ref<MatchChoice['kind'] | null>(null)
 const matchErrors = reactive<Record<string, CardError>>({})
 
-async function decide(match: Match, choice: MatchChoice, confirmLeaveCreated: boolean): Promise<void> {
-  pendingMatchId.value = match.id
-  pendingKind.value = choice.kind
-  delete matchErrors[match.id]
-
-  try {
-    await unwrap(api.PUT('/imports/{id}/matches', {
-      params: { path: { id: props.importId } },
-      body: { decisions: [decisionInput(match, choice, confirmLeaveCreated)] },
-    }))
+const { pending: pendingKinds, decide } = useMatchDecisions({
+  put: input => unwrap(api.PUT('/imports/{id}/matches', {
+    params: { path: { id: props.importId } },
+    body: { decisions: [input] },
+  })).then(() => undefined),
+  onStart: (match) => {
+    delete matchErrors[match.id]
+  },
+  onSuccess: () => {
     queryCache.invalidateQueries({ key: qk.imports.matches(props.importId) as EntryKey })
     queryCache.invalidateQueries({ key: qk.imports.one(props.importId) as EntryKey })
-  } catch (e) {
+  },
+  onError: (match, e) => {
     if (e instanceof ApiError && e.status === 422) {
       matchErrors[match.id] = { message: e.ui.message, list: e.ui.list, fields: e.ui.fields }
     } else {
       onActionError(e)
     }
-  } finally {
-    pendingMatchId.value = null
-    pendingKind.value = null
-  }
-}
+  },
+})
 
 function retryMatches(): void {
   queryCache.invalidateQueries({ key: qk.imports.matches(props.importId) as EntryKey })
@@ -277,10 +273,10 @@ async function startDiff(): Promise<void> {
           :match="match"
           :merge-options="mergeOptions"
           :match-name="matchName"
-          :pending="pendingMatchId === match.id"
-          :pending-action="pendingMatchId === match.id ? pendingKind ?? undefined : undefined"
+          :pending="!!pendingKinds[match.id]"
+          :pending-action="pendingKinds[match.id]"
           :error="matchErrors[match.id]"
-          @decide="(choice, confirmLeave) => decide(match, choice, confirmLeave)"
+          @decide="(choice, confirmLeave, done) => decide(match, choice, confirmLeave).then(done)"
         />
 
         <UPagination

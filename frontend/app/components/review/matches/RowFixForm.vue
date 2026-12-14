@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import type { Row, RowIssue } from '~/types'
+import { mergeRowFormValues } from '~/utils/matches'
 
 /**
  * The expanded row's fix form (wireframe *Review 2*: "UForm keyed by plan
@@ -43,21 +44,43 @@ const fields = computed<IssueField[]>(() => {
 })
 
 const values = reactive<Record<string, string>>({})
-const initialValues = reactive<Record<string, string>>({})
+const raws = reactive<Record<string, string>>({})
+const dirty = new Set<string>()
+let signature = ''
 
+/**
+ * A refetch delivers new issue objects for the same fields. Only an actual
+ * change to the `[field, raw]` set re-merges: dirty keys keep what the user
+ * typed, untouched keys take the new raw, removed keys go, new keys prefill.
+ */
 watch(fields, (list) => {
+  for (const item of list) raws[item.field] = item.raw
+  const nextSignature = JSON.stringify(list.map(item => [item.field, item.raw]))
+  if (nextSignature === signature) return
+  signature = nextSignature
+
+  const merged = mergeRowFormValues(
+    { ...values },
+    dirty,
+    list.map(item => ({ key: item.field, raw: item.raw })),
+  )
   for (const key of Object.keys(values)) delete values[key]
-  for (const key of Object.keys(initialValues)) delete initialValues[key]
-  for (const item of list) {
-    values[item.field] = item.raw
-    initialValues[item.field] = item.raw
+  Object.assign(values, merged)
+  for (const key of [...dirty]) {
+    if (!(key in merged)) dirty.delete(key)
   }
 }, { immediate: true })
+
+function onInput(field: string, value: string): void {
+  values[field] = value
+  if (value === raws[field]) dirty.delete(field)
+  else dirty.add(field)
+}
 
 function submit(): void {
   const changed: Record<string, string> = {}
   for (const item of fields.value) {
-    if (values[item.field] !== initialValues[item.field]) changed[item.field] = values[item.field] ?? ''
+    if (values[item.field] !== raws[item.field]) changed[item.field] = values[item.field] ?? ''
   }
   emit('save', changed)
 }
@@ -71,7 +94,11 @@ function submit(): void {
       :label="item.field"
       :help="item.help || undefined"
     >
-      <UInput v-model="values[item.field]" class="w-full" />
+      <UInput
+        :model-value="values[item.field] ?? ''"
+        class="w-full"
+        @update:model-value="value => onInput(item.field, value)"
+      />
     </UFormField>
 
     <UAlert

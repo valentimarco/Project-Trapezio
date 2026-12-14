@@ -214,3 +214,78 @@ export function rowPatch(values: Record<string, string>, skip = false): {
   if (skip) patch.skip = true
   return patch
 }
+
+/**
+ * Per-match in-flight bookkeeping. `start` refuses a second decision on a
+ * match that is already saving (returns false), so a double click cannot send
+ * two PUTs; `finish` only clears its own id. No Vue here: Review 2 keeps a
+ * separate reactive map for rendering, and this is the testable gate.
+ */
+export interface PendingTracker {
+  start(id: string): boolean
+  finish(id: string): void
+  isPending(id: string): boolean
+}
+
+export function createPendingTracker(): PendingTracker {
+  const pending = new Set<string>()
+  return {
+    start(id) {
+      if (pending.has(id)) return false
+      pending.add(id)
+      return true
+    },
+    finish(id) {
+      pending.delete(id)
+    },
+    isPending(id) {
+      return pending.has(id)
+    },
+  }
+}
+
+/**
+ * Reconciles an open row form with the server's current issue fields.
+ *
+ * Only keys the user has edited (`dirty`) keep their local value; every
+ * untouched key takes the server's new `raw`, a removed key disappears and a
+ * new key is prefilled. With the same fields and raws the result equals
+ * `prev`, so a background refetch never wipes typing.
+ */
+export function mergeRowFormValues(
+  prev: Record<string, string>,
+  dirty: ReadonlySet<string>,
+  nextFields: { key: string; raw: string }[],
+): Record<string, string> {
+  const next: Record<string, string> = {}
+  for (const field of nextFields) {
+    next[field.key] = dirty.has(field.key) && Object.prototype.hasOwnProperty.call(prev, field.key)
+      ? prev[field.key]!
+      : field.raw
+  }
+  return next
+}
+
+/** What a decided match points at, for the card's badge line. */
+export interface DecisionTargetContext {
+  matchName(id: string): string | undefined
+  suggestions: MatchSuggestion[]
+  entityName(id: string): string | undefined
+}
+
+/**
+ * The label next to a decided match's badge: a link prefers the suggestion it
+ * came from, then the fetched entity name, then the raw id; a merge uses the
+ * other match's display name, then its id. Pending and create have no target.
+ */
+export function decisionTargetLabel(m: Match, ctx: DecisionTargetContext): string | undefined {
+  if (m.decision === 'link' && m.matched_id) {
+    return ctx.suggestions.find(suggestion => suggestion.id === m.matched_id)?.name
+      ?? ctx.entityName(m.matched_id)
+      ?? m.matched_id
+  }
+  if (m.decision === 'merge' && m.merged_into) {
+    return ctx.matchName(m.merged_into) ?? m.merged_into
+  }
+  return undefined
+}

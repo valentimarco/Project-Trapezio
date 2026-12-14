@@ -1,7 +1,9 @@
 <script setup lang="ts">
+import { useQuery } from '@pinia/colada'
 import type { Match, MatchSuggestion } from '~/types'
-import type { MatchChoice } from '~/utils/matches'
-import { suggestionLabel } from '~/utils/matches'
+import { useEntitySearch } from '~/composables/useEntitySearch'
+import { decisionTargetLabel, suggestionLabel, type MatchChoice } from '~/utils/matches'
+import { qk } from '~/utils/queryKeys'
 
 /**
  * One match of Review 2 (wireframe *Review 2*: "UCard · match"): the display
@@ -31,7 +33,7 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{
-  decide: [choice: MatchChoice, confirmLeaveCreated: boolean]
+  decide: [choice: MatchChoice, confirmLeaveCreated: boolean, done: (result: { ok: boolean }) => void]
 }>()
 
 const DECISION_COLORS: Record<string, 'warning' | 'success' | 'info' | 'neutral'> = {
@@ -48,7 +50,6 @@ const ENTITY_LABEL: Record<string, string> = {
 }
 
 const { api, unwrap } = useApi()
-const onActionError = useActionError(() => props.importId)
 const confirm = useConfirm()
 
 const creating = ref(false)
@@ -70,43 +71,45 @@ const linkFromSuggestion = computed(() => chosen.value?.id ?? undefined)
 const mergeFromSuggestion = computed(() => chosen.value?.in_file_match_id ?? undefined)
 
 // -- Link search ---------------------------------------------------------
-const linkItems = ref<{ label: string; value: string }[]>([])
 const linkId = ref<string | undefined>()
 const linkSearch = ref('')
-const linkLoading = ref(false)
-let linkTimer: ReturnType<typeof setTimeout> | undefined
 
-async function searchEntities(q: string): Promise<void> {
-  linkLoading.value = true
-  try {
-    if (props.match.entity === 'client') {
-      const page = await unwrap(api.GET('/clients', { params: { query: { q, limit: 20 } } }))
-      linkItems.value = page.items.map(client => ({ label: client.name, value: client.id }))
-    } else if (props.match.entity === 'candidate') {
-      const page = await unwrap(api.GET('/candidates', { params: { query: { q, limit: 20 } } }))
-      linkItems.value = page.items.map(candidate => ({
-        label: `${candidate.first_name} ${candidate.last_name}`,
-        value: candidate.id,
-      }))
-    } else {
-      const page = await unwrap(api.GET('/account-managers', { params: { query: { q, limit: 20 } } }))
-      linkItems.value = page.items.map(manager => ({ label: manager.name, value: manager.id }))
-    }
-  } catch (e) {
-    onActionError(e)
-  } finally {
-    linkLoading.value = false
+async function fetchEntityItems(term: string): Promise<{ label: string; value: string }[]> {
+  if (props.match.entity === 'client') {
+    const page = await unwrap(api.GET('/clients', { params: { query: { q: term, limit: 20 } } }))
+    return page.items.map(client => ({ label: client.name, value: client.id }))
   }
+  if (props.match.entity === 'candidate') {
+    const page = await unwrap(api.GET('/candidates', { params: { query: { q: term, limit: 20 } } }))
+    return page.items.map(candidate => ({
+      label: `${candidate.first_name} ${candidate.last_name}`,
+      value: candidate.id,
+    }))
+  }
+  const page = await unwrap(api.GET('/account-managers', { params: { query: { q: term, limit: 20 } } }))
+  return page.items.map(manager => ({ label: manager.name, value: manager.id }))
 }
 
-watch(linkSearch, (q) => {
-  if (linkTimer) clearTimeout(linkTimer)
-  linkTimer = setTimeout(() => { void searchEntities(q) }, 300)
-}, { immediate: true })
-
-onBeforeUnmount(() => {
-  if (linkTimer) clearTimeout(linkTimer)
+const {
+  items: linkItems,
+  error: linkError,
+  loading: linkLoading,
+  onSearch: searchEntities,
+  dispose: disposeSearch,
+} = useEntitySearch({
+  search: fetchEntityItems,
+  debounceMs: 300,
+  errorMessage: () => 'Cannot search right now',
 })
+
+watch(linkSearch, term => searchEntities(term))
+
+onBeforeUnmount(disposeSearch)
+
+/** A search starts only when the picker opens, never on card mount. */
+function onLinkOpen(open: boolean): void {
+  if (open) searchEntities(linkSearch.value)
+}
 
 const linkTargetId = computed(() => linkId.value ?? linkFromSuggestion.value)
 
@@ -136,6 +139,10 @@ watch(mergeId, (value) => {
 // -- Actions -------------------------------------------------------------
 const alreadyCreated = computed(() => props.match.decision === 'create' && !!props.match.matched_id)
 
+function requestDecision(choice: MatchChoice, confirmLeaveCreated: boolean): Promise<{ ok: boolean }> {
+  return new Promise(resolve => emit('decide', choice, confirmLeaveCreated, resolve))
+}
+
 async function choose(choice: MatchChoice): Promise<void> {
   let confirmLeaveCreated = false
   if (choice.kind !== 'create' && alreadyCreated.value) {
@@ -147,7 +154,7 @@ async function choose(choice: MatchChoice): Promise<void> {
     if (!ok) return
     confirmLeaveCreated = true
   }
-  emit('decide', choice, confirmLeaveCreated)
+  await requestDecision(choice, confirmLeaveCreated)
 }
 
 function link(): void {
@@ -164,19 +171,43 @@ function create(): void {
   creating.value = true
 }
 
-let createAwaited = false
-
-function saveCreate(attributes: Record<string, unknown>): void {
-  createAwaited = true
-  emit('decide', { kind: 'create', attributes }, false)
+/** The form closes only when the parent reports the create saved. */
+async function saveCreate(attributes: Record<string, unknown>): Promise<void> {
+  const result = await requestDecision({ kind: 'create', attributes }, false)
+  if (result.ok) creating.value = false
 }
 
-watch(() => props.pending, (pending) => {
-  if (!pending && createAwaited) {
-    createAwaited = false
-    if (!props.error) creating.value = false
-  }
+const linkMatchedId = computed(() =>
+  props.match.decision === 'link' ? props.match.matched_id ?? undefined : undefined,
+)
+
+const needsEntityName = computed(() =>
+  !!linkMatchedId.value && !props.match.suggestions.some(s => s.id === linkMatchedId.value),
+)
+
+const { data: linkedEntity } = useQuery<{ name: string }>({
+  key: () => [...qk.imports.matches(props.importId), 'entity', props.match.entity, linkMatchedId.value ?? 'none'],
+  enabled: () => needsEntityName.value,
+  query: async () => {
+    const id = linkMatchedId.value!
+    if (props.match.entity === 'client') {
+      const entity = await unwrap(api.GET('/clients/{id}', { params: { path: { id } } }))
+      return { name: entity.name }
+    }
+    if (props.match.entity === 'candidate') {
+      const entity = await unwrap(api.GET('/candidates/{id}', { params: { path: { id } } }))
+      return { name: `${entity.first_name} ${entity.last_name}` }
+    }
+    const entity = await unwrap(api.GET('/account-managers/{id}', { params: { path: { id } } }))
+    return { name: entity.name }
+  },
 })
+
+const decisionTarget = computed(() => decisionTargetLabel(props.match, {
+  matchName: id => props.matchName?.(id),
+  suggestions: props.match.suggestions,
+  entityName: id => id === linkMatchedId.value ? linkedEntity.value?.name : undefined,
+}))
 
 const errorLines = computed(() => {
   if (!props.error) return []
@@ -203,6 +234,9 @@ const errorOpen = computed(() => !!props.error && (errorLines.value.length > 0 |
           variant="subtle"
           :label="match.decision"
         />
+        <span v-if="decisionTarget" class="text-muted text-sm">
+          {{ match.decision === 'merge' ? 'merges into' : 'links to' }} {{ decisionTarget }}
+        </span>
       </div>
 
       <URadioGroup
@@ -212,17 +246,23 @@ const errorOpen = computed(() => !!props.error && (errorLines.value.length > 0 |
       />
 
       <div class="flex flex-col gap-2 sm:flex-row">
-        <USelectMenu
-          v-model="linkId"
-          v-model:search-term="linkSearch"
-          :items="linkItems"
-          value-key="value"
-          ignore-filter
-          :loading="linkLoading"
-          :placeholder="`Search an existing ${ENTITY_LABEL[match.entity] ?? 'entity'}`"
-          :aria-label="`Search an existing ${ENTITY_LABEL[match.entity] ?? 'entity'}`"
-          class="w-full sm:w-72"
-        />
+        <div class="w-full sm:w-72">
+          <USelectMenu
+            v-model="linkId"
+            v-model:search-term="linkSearch"
+            :items="linkItems"
+            value-key="value"
+            ignore-filter
+            :loading="linkLoading"
+            :placeholder="`Search an existing ${ENTITY_LABEL[match.entity] ?? 'entity'}`"
+            :aria-label="`Search an existing ${ENTITY_LABEL[match.entity] ?? 'entity'}`"
+            class="w-full"
+            @update:open="onLinkOpen"
+          />
+          <p v-if="linkError" class="text-error mt-1 text-xs">
+            {{ linkError }}
+          </p>
+        </div>
         <USelectMenu
           v-model="mergeId"
           :items="mergeItems"

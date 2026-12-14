@@ -2,7 +2,10 @@ import { describe, expect, it } from 'vitest'
 import type { Match, MatchSuggestion } from '../../app/types'
 import {
   createAttributeFields,
+  createPendingTracker,
   decisionInput,
+  decisionTargetLabel,
+  mergeRowFormValues,
   missingRequired,
   normalizeAttribute,
   requiredCreateAttributes,
@@ -259,5 +262,115 @@ describe('rowPatch', () => {
   it('combines values and a skip', () => {
     expect(rowPatch({ 'placement.start_date': '01/03/2026' }, true))
       .toEqual({ values: { 'placement.start_date': '01/03/2026' }, skip: true })
+  })
+})
+
+describe('createPendingTracker', () => {
+  it('tracks matches independently and refuses a duplicate start', () => {
+    const tracker = createPendingTracker()
+    expect(tracker.start('A')).toBe(true)
+    expect(tracker.isPending('A')).toBe(true)
+    expect(tracker.start('A')).toBe(false)
+    expect(tracker.start('B')).toBe(true)
+
+    tracker.finish('A')
+    expect(tracker.isPending('A')).toBe(false)
+    expect(tracker.isPending('B')).toBe(true)
+
+    tracker.finish('B')
+    expect(tracker.isPending('B')).toBe(false)
+  })
+
+  it('finishing an unknown id is harmless', () => {
+    const tracker = createPendingTracker()
+    tracker.finish('never')
+    expect(tracker.isPending('never')).toBe(false)
+  })
+})
+
+describe('mergeRowFormValues', () => {
+  const fields = [{ key: 'a', raw: 'A' }, { key: 'b', raw: 'B' }]
+
+  it('keeps the values when the field set and raws are unchanged', () => {
+    expect(mergeRowFormValues({ a: 'typed', b: 'B' }, new Set(['a']), fields))
+      .toEqual({ a: 'typed', b: 'B' })
+  })
+
+  it('takes a new raw for an untouched field', () => {
+    expect(mergeRowFormValues({ a: 'A', b: 'B' }, new Set(['a']), [{ key: 'a', raw: 'A' }, { key: 'b', raw: 'B2' }]))
+      .toEqual({ a: 'A', b: 'B2' })
+  })
+
+  it('keeps the user value for a dirty field even when its raw changed', () => {
+    expect(mergeRowFormValues({ a: 'typed', b: 'B' }, new Set(['a']), [{ key: 'a', raw: 'A2' }, { key: 'b', raw: 'B' }]))
+      .toEqual({ a: 'typed', b: 'B' })
+  })
+
+  it('drops a removed field', () => {
+    expect(mergeRowFormValues({ a: 'A', b: 'typed' }, new Set(['b']), [{ key: 'a', raw: 'A' }]))
+      .toEqual({ a: 'A' })
+  })
+
+  it('prefills an added field', () => {
+    expect(mergeRowFormValues({ a: 'typed' }, new Set(['a']), [{ key: 'a', raw: 'A' }, { key: 'c', raw: 'C' }]))
+      .toEqual({ a: 'typed', c: 'C' })
+  })
+
+  it('a dirty key that is not in prev falls back to the raw', () => {
+    expect(mergeRowFormValues({}, new Set(['a']), [{ key: 'a', raw: 'A' }])).toEqual({ a: 'A' })
+  })
+})
+
+describe('decisionTargetLabel', () => {
+  const suggestions: MatchSuggestion[] = [
+    { id: 'E1', name: 'Acme S.p.A.', score: 0.92 },
+    { id: 'E2', name: 'Delta S.p.A.', score: 0.8 },
+  ]
+
+  function ctx(overrides: Partial<Parameters<typeof decisionTargetLabel>[1]> = {}) {
+    return {
+      matchName: () => undefined,
+      suggestions,
+      entityName: () => undefined,
+      ...overrides,
+    }
+  }
+
+  it('a link prefers the suggestion it came from', () => {
+    expect(decisionTargetLabel(
+      m('M1', { decision: 'link', matched_id: 'E1' }),
+      ctx({ entityName: () => 'Fetched name' }),
+    )).toBe('Acme S.p.A.')
+  })
+
+  it('a link falls back to the fetched entity name', () => {
+    expect(decisionTargetLabel(
+      m('M1', { decision: 'link', matched_id: 'E9' }),
+      ctx({ entityName: id => id === 'E9' ? 'Epsilon Srl' : undefined }),
+    )).toBe('Epsilon Srl')
+  })
+
+  it('a link falls back to the raw id', () => {
+    expect(decisionTargetLabel(m('M1', { decision: 'link', matched_id: 'E9' }), ctx())).toBe('E9')
+  })
+
+  it('a merge uses the other match name', () => {
+    expect(decisionTargetLabel(
+      m('M1', { decision: 'merge', merged_into: 'M2' }),
+      ctx({ matchName: id => id === 'M2' ? 'Acme Italia' : undefined }),
+    )).toBe('Acme Italia')
+  })
+
+  it('a merge falls back to the other match id', () => {
+    expect(decisionTargetLabel(m('M1', { decision: 'merge', merged_into: 'M2' }), ctx())).toBe('M2')
+  })
+
+  it('pending and create have no target', () => {
+    expect(decisionTargetLabel(m('M1'), ctx())).toBeUndefined()
+    expect(decisionTargetLabel(m('M1', { decision: 'create', matched_id: 'E1' }), ctx())).toBeUndefined()
+  })
+
+  it('a link without a matched id has no target', () => {
+    expect(decisionTargetLabel(m('M1', { decision: 'link', matched_id: null }), ctx())).toBeUndefined()
   })
 })
