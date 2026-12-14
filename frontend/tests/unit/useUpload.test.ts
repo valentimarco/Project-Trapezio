@@ -161,6 +161,26 @@ describe('useUpload start guard', () => {
     expect(instances.at(-1)?.start).toHaveBeenCalledTimes(2) // created once, then resumed
   })
 
+  it('pause stops the transfer and resume starts the same upload again', async () => {
+    const before = instances.length
+    const { start, pause, resume, uploads } = useUpload()
+    const f = new File(['abc'], 'resumed.xlsx', { lastModified: 45 })
+    const key = idempotencyKey(f)
+    start(f)
+    await settle()
+    expect(instances.length).toBe(before + 1)
+    expect(instances.at(-1)?.start).toHaveBeenCalledTimes(1)
+
+    pause(key)
+    expect(uploads.value.find(u => u.key === key)?.state).toBe('paused')
+    expect(instances.at(-1)?.abort).toHaveBeenCalledTimes(1)
+
+    resume(key)
+    expect(uploads.value.find(u => u.key === key)?.state).toBe('uploading')
+    expect(instances.at(-1)?.start).toHaveBeenCalledTimes(2)
+    expect(instances.length).toBe(before + 1)
+  })
+
   it('starting a file whose row errored creates a fresh upload and aborts the leftover', async () => {
     const before = instances.length
     const { start, uploads } = useUpload()

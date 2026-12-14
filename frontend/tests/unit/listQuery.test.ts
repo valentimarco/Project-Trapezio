@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { defineComponent, h, nextTick, ref } from 'vue'
 import { mount } from '@vue/test-utils'
 import { createMemoryHistory, createRouter, useRoute, useRouter } from 'vue-router'
@@ -70,6 +70,74 @@ describe('useListRouteSync clearFilters with a real memory router', () => {
       await flush()
       expect(router.currentRoute.value.query).toEqual({ edit: 'c1' })
       expect(router.currentRoute.value.fullPath).toBe('/clients?edit=c1')
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('clients: a deep link applies q and page whole, and back/forward keeps the pages', async () => {
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: '/', component: {} },
+        { path: '/clients', component: {} },
+      ],
+    })
+    await router.push('/')
+    await router.isReady()
+
+    let debouncedQ!: { value: string }
+    let page!: { value: number }
+    const Harness = defineComponent({
+      setup() {
+        const route = useRoute()
+        const currentRouter = useRouter()
+        const q = ref('')
+        debouncedQ = ref('')
+        page = ref(1)
+        function setSearch(value: string, opts: { immediate?: boolean; page?: number } = {}) {
+          q.value = value
+          if (opts.page !== undefined) page.value = Math.max(1, opts.page)
+          if (opts.immediate) debouncedQ.value = value
+        }
+        useListRouteSync({
+          route,
+          router: currentRouter,
+          debouncedQ,
+          page,
+          setSearch,
+          clearKeys: ['rules_missing'],
+        })
+        return () => h('div')
+      },
+    })
+    const wrapper = mount(Harness, { global: { plugins: [router] } })
+    try {
+      await flush()
+      await router.push('/clients?q=acme&rules_missing=true&page=3')
+      await flush()
+      expect(debouncedQ.value).toBe('acme')
+      expect(page.value).toBe(3)
+      expect(router.currentRoute.value.query).toEqual({ q: 'acme', rules_missing: 'true', page: '3' })
+
+      await router.push('/clients?q=acme&rules_missing=true&page=1')
+      await flush()
+      expect(page.value).toBe(1)
+      await router.push('/clients?q=acme&rules_missing=true&page=2')
+      await flush()
+      expect(page.value).toBe(2)
+
+      router.back()
+      await vi.waitFor(() => expect(router.currentRoute.value.query.page).toBe('1'))
+      await flush()
+      expect(page.value).toBe(1)
+      expect(debouncedQ.value).toBe('acme')
+
+      router.forward()
+      await vi.waitFor(() => expect(router.currentRoute.value.query.page).toBe('2'))
+      await flush()
+      expect(page.value).toBe(2)
+      expect(debouncedQ.value).toBe('acme')
     } finally {
       wrapper.unmount()
     }
