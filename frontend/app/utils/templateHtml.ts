@@ -93,6 +93,16 @@ export function usedFieldKeys(html: string): string[] {
   return keys
 }
 
+/**
+ * Whether a custom field's key may be renamed. A new field is always
+ * editable; an existing field whose `fields.<key>` marker is still in the
+ * body must keep its key (renaming it would orphan the marker).
+ */
+export function canRenameFieldKey(originalKey: string | undefined, usedKeys: string[]): boolean {
+  if (!originalKey) return true
+  return !usedKeys.includes(`fields.${originalKey}`)
+}
+
 /** Whether the HTML body exceeds the contract's 2,000,000-character cap. */
 export function bodyTooLarge(html: string): boolean {
   return html.length > MAX_BODY_LENGTH

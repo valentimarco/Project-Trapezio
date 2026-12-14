@@ -1,3 +1,36 @@
+import type { Extensions } from '@tiptap/core'
+import Image from '@tiptap/extension-image'
+import { Table } from '@tiptap/extension-table'
+import { TableRow } from '@tiptap/extension-table-row'
+import { TableHeader } from '@tiptap/extension-table-header'
+import { TableCell } from '@tiptap/extension-table-cell'
+import { TextAlign } from '@tiptap/extension-text-align'
+import { TemplateFieldMention } from '~/components/templates/TemplateFieldMention'
+import { ChargesBlock } from '~/components/templates/ChargesBlock'
+
+/**
+ * The template editor's TipTap extension list, shared by the page and the
+ * editor tests. `includeImage` is false on the page because `UEditor` owns
+ * its built-in Image extension through its `image` prop (configured with
+ * `{ allowBase64: true }` there); the tests use the default list, which
+ * includes the same Image configuration.
+ */
+export function templateExtensions(options: { includeImage?: boolean } = {}): Extensions {
+  const extensions: Extensions = [
+    TemplateFieldMention,
+    ChargesBlock,
+    Table.configure({ resizable: false }),
+    TableRow,
+    TableHeader,
+    TableCell,
+    TextAlign.configure({ types: ['heading', 'paragraph'] }),
+  ]
+  if (options.includeImage !== false) {
+    extensions.push(Image.configure({ allowBase64: true }))
+  }
+  return extensions
+}
+
 /**
  * The one insertion routine shared by the `{` mention menu and the catalogue
  * panel: a catalogue/custom field becomes a `mention` chip carrying its id and

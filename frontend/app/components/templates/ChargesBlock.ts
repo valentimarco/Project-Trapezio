@@ -1,12 +1,14 @@
 import { Node } from '@tiptap/core'
-import { Plugin, PluginKey } from '@tiptap/pm/state'
+import { Plugin, PluginKey, Selection } from '@tiptap/pm/state'
 
 /**
  * The charges table block marker `<div data-block="charges"></div>`.
  *
  * `UEditorMentionMenu` always inserts a `mention` node when a suggestion is
- * picked; the catalogue's `charges` item is a block, so a small append
- * transaction turns a `mention` with id `charges` into this block node.
+ * picked; the catalogue's `charges` item is a block. A small append
+ * transaction removes the typed mention and inserts the block as a
+ * TOP-LEVEL block right after the enclosing top-level block, so a mention
+ * inside a list item, table cell or heading never breaks that structure.
  */
 export const ChargesBlock = Node.create({
   name: 'chargesBlock',
@@ -35,23 +37,21 @@ export const ChargesBlock = Node.create({
         })
         if (foundPos === -1) return null
         const $pos = newState.doc.resolve(foundPos)
-        const parent = $pos.parent
-        const type = newState.schema.nodes.chargesBlock
-        if (!type) return null
+        if ($pos.depth < 1) return null
         const mentionNode = $pos.nodeAfter
-        if (!mentionNode) return null
+        const type = newState.schema.nodes.chargesBlock
+        if (!mentionNode || !type) return null
+
+        // Remember where the enclosing top-level block ends in the old doc,
+        // then remove the mention and map that position through the delete.
+        const topLevelAfter = $pos.after(1)
         const tr = newState.tr
-        if (parent.childCount === 1) {
-          tr.replaceWith($pos.before($pos.depth), $pos.after($pos.depth), type.create())
-          return tr
-        }
-        const before = parent.content.cut(0, $pos.parentOffset)
-        const after = parent.content.cut($pos.parentOffset + mentionNode.nodeSize)
-        const nodes = []
-        if (before.size > 0) nodes.push(parent.type.create(parent.attrs, before))
-        nodes.push(type.create())
-        if (after.size > 0) nodes.push(parent.type.create(parent.attrs, after))
-        tr.replaceWith($pos.before($pos.depth), $pos.after($pos.depth), nodes)
+        tr.delete(foundPos, foundPos + mentionNode.nodeSize)
+        const afterPos = tr.mapping.map(topLevelAfter)
+        const block = type.create()
+        tr.insert(afterPos, block)
+        const insertionEnd = Math.min(afterPos + block.nodeSize, tr.doc.content.size)
+        tr.setSelection(Selection.near(tr.doc.resolve(insertionEnd), 1))
         return tr
       },
     })]

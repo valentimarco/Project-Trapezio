@@ -2,15 +2,11 @@
 import { useQuery, useQueryCache, type EntryKey } from '@pinia/colada'
 import type { BreadcrumbItem, EditorCustomHandlers, EditorToolbarItem } from '@nuxt/ui'
 import type { Editor } from '@tiptap/vue-3'
-import { Table } from '@tiptap/extension-table'
-import { TableRow } from '@tiptap/extension-table-row'
-import { TableHeader } from '@tiptap/extension-table-header'
-import { TableCell } from '@tiptap/extension-table-cell'
-import { TextAlign } from '@tiptap/extension-text-align'
 import type { CatalogField, InvoiceTemplate, TemplateField } from '~/types'
 import { ApiError } from '~/utils/apiError'
 import { qk } from '~/utils/queryKeys'
-import { insertField } from '~/utils/templateEditor'
+import { insertField, templateExtensions } from '~/utils/templateEditor'
+import { applySaved, isTemplateDirty, seedBaseline, type TemplateBaseline } from '~/utils/templateDraft'
 import {
   mentionItems,
   renderSample,
@@ -18,8 +14,6 @@ import {
   usedFieldKeys,
   validateTemplate,
 } from '~/utils/templateHtml'
-import { TemplateFieldMention } from '~/components/templates/TemplateFieldMention'
-import { ChargesBlock } from '~/components/templates/ChargesBlock'
 
 /**
  * Template editor (wireframe *Template · editor*): UEditor on the left,
@@ -62,10 +56,11 @@ const isDefault = ref(false)
 const fields = ref<TemplateField[]>([])
 const bodyHtml = ref('')
 
-const baselineName = ref('')
-const baselineDefault = ref(false)
-const baselineFields = ref<TemplateField[]>([])
-const baselineBody = ref('')
+function blankBaseline(): TemplateBaseline {
+  return { name: '', is_default: false, fields: [], body_html: '' }
+}
+
+const baseline = ref<TemplateBaseline>(blankBaseline())
 const seededFor = ref<string | null>(null)
 
 const serverErrors = ref<Record<string, string>>({})
@@ -79,10 +74,7 @@ function resetDraft(): void {
   isDefault.value = false
   fields.value = []
   bodyHtml.value = ''
-  baselineName.value = ''
-  baselineDefault.value = false
-  baselineFields.value = []
-  baselineBody.value = ''
+  baseline.value = blankBaseline()
   serverErrors.value = {}
   seededFor.value = null
 }
@@ -92,16 +84,13 @@ function seedFrom(source: InvoiceTemplate): void {
   isDefault.value = source.is_default
   fields.value = cloneFields(source.fields)
   bodyHtml.value = source.body_html
-  baselineName.value = source.name
-  baselineDefault.value = source.is_default
-  baselineFields.value = cloneFields(source.fields)
-  baselineBody.value = serializeFields(source.body_html)
+  baseline.value = seedBaseline(source)
   serverErrors.value = {}
   seededFor.value = source.id
 }
 
 // Seed once per template id; a background refetch (or the invalidation after
-// a save) never overwrites local edits. After a save, seedFrom(response) takes over.
+// a save) never overwrites local edits. A save updates only the baseline.
 watch([id, () => template.value], ([nextId, source]) => {
   if (seededFor.value !== null && seededFor.value !== nextId) resetDraft()
   if (!source || source.id !== nextId) return
@@ -123,14 +112,12 @@ function currentBody(): string {
   return serializedBody.value
 }
 
-const fieldsEqual = computed(() => JSON.stringify(fields.value) === JSON.stringify(baselineFields.value))
-
-const dirty = computed(() =>
-  name.value !== baselineName.value
-  || isDefault.value !== baselineDefault.value
-  || !fieldsEqual.value
-  || serializedBody.value !== baselineBody.value,
-)
+const dirty = computed(() => isTemplateDirty({
+  name: name.value,
+  is_default: isDefault.value,
+  fields: fields.value,
+  body_html: bodyHtml.value,
+}, baseline.value))
 
 const clientErrors = computed(() => validateTemplate({
   name: name.value,
@@ -143,7 +130,7 @@ const shownErrors = computed<Record<string, string>>(() => ({
   ...serverErrors.value,
 }))
 
-const defaultLocked = computed(() => baselineDefault.value)
+const defaultLocked = computed(() => baseline.value.is_default)
 
 const saving = ref(false)
 const canSave = computed(() =>
@@ -172,7 +159,9 @@ async function save(): Promise<void> {
     queryCache.setQueryData(qk.templates.one(id.value) as EntryKey, response)
     invalidateLists()
     toast.add({ title: 'Template saved', color: 'success' })
-    seedFrom(response)
+    // Only the baseline moves to the response: the live body/editor stay
+    // untouched so labels, selection and undo history are not reset.
+    baseline.value = applySaved(baseline.value, response)
   } catch (err) {
     if (err instanceof ApiError) {
       if ((err.status === 400 || err.status === 422) && Object.keys(err.ui.fields).length > 0) {
@@ -209,15 +198,9 @@ const breadcrumb = computed<BreadcrumbItem[]>(() => [
 ])
 
 // --------------------------------------------------------------------- editor
-const extensions = [
-  TemplateFieldMention,
-  ChargesBlock,
-  Table.configure({ resizable: false }),
-  TableRow,
-  TableHeader,
-  TableCell,
-  TextAlign.configure({ types: ['heading', 'paragraph'] }),
-]
+// UEditor adds the built-in StarterKit/Image/Mention list itself; Image is
+// configured with allowBase64 so uploaded data-URL logos survive a parse.
+const extensions = templateExtensions({ includeImage: false })
 
 const fileInput = ref<HTMLInputElement | null>(null)
 let pendingImageEditor: Editor | null = null
@@ -456,6 +439,7 @@ onBeforeUnmount(() => {
                 v-model="bodyHtml"
                 content-type="html"
                 :mention="false"
+                :image="{ allowBase64: true }"
                 :extensions="extensions"
                 :handlers="customHandlers"
                 placeholder="Write the invoice template. Type { for a field."

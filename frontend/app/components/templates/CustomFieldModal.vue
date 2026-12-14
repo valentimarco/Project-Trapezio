@@ -1,15 +1,20 @@
 <script setup lang="ts">
 import type { TemplateField } from '~/types'
+import { canRenameFieldKey } from '~/utils/templateHtml'
 
 /**
  * Add or edit a template custom field (`fields.<key>` marker). The key
  * follows the contract pattern `^[a-z][a-z0-9_]{0,39}$` and must be unique
- * among the template's fields; the label is required (max 100).
+ * among the template's fields; the label is required (max 100). A field
+ * whose key is still used in the body keeps its key read-only.
  */
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   field?: TemplateField | null
   existingKeys: string[]
-}>()
+  usedKeys?: string[]
+}>(), {
+  usedKeys: () => [],
+})
 
 const open = defineModel<boolean>('open', { default: false })
 const emit = defineEmits<{ save: [field: TemplateField, originalKey: string | null] }>()
@@ -39,9 +44,20 @@ watch([open, () => props.field?.key], ([isOpen]) => {
 
 const title = computed(() => (props.field ? 'Edit custom field' : 'Add custom field'))
 
+const keyLocked = computed(() => !canRenameFieldKey(props.field?.key, props.usedKeys))
+
+const keyHelp = computed(() => (keyLocked.value
+  ? 'This field is used in the body — remove its markers or create a new field to change the key'
+  : 'Lowercase letters, digits and underscores, e.g. crm_id'))
+
+function resolvedKey(): string {
+  if (keyLocked.value && props.field) return props.field.key
+  return form.key.trim()
+}
+
 function validate(): boolean {
   const next: Record<string, string> = {}
-  const key = form.key.trim()
+  const key = resolvedKey()
   const label = form.label.trim()
   if (key === '') next.key = 'A key is required'
   else if (!KEY_PATTERN.test(key)) next.key = 'Use lowercase letters, digits and underscores, starting with a letter (max 40)'
@@ -56,7 +72,7 @@ function submit(): void {
   if (!validate()) return
   const originalKey = props.field?.key ?? null
   emit('save', {
-    key: form.key.trim(),
+    key: resolvedKey(),
     label: form.label.trim(),
     input: form.input,
     required: form.required,
@@ -74,8 +90,15 @@ function submit(): void {
   >
     <template #body>
       <UForm :state="form" class="flex flex-col gap-4" @submit="submit">
-        <UFormField label="Key" name="key" required help="Lowercase letters, digits and underscores, e.g. crm_id" :error="errors.key">
-          <UInput v-model="form.key" placeholder="crm_id" maxlength="40" autocomplete="off" class="w-full" />
+        <UFormField label="Key" name="key" required :help="keyHelp" :error="errors.key">
+          <UInput
+            v-model="form.key"
+            placeholder="crm_id"
+            maxlength="40"
+            autocomplete="off"
+            class="w-full"
+            :readonly="keyLocked"
+          />
         </UFormField>
 
         <UFormField label="Label" name="label" required :error="errors.label">

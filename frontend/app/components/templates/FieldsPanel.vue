@@ -112,6 +112,7 @@ async function remove(field: TemplateField): Promise<void> {
       v-model:open="modalOpen"
       :field="editing"
       :existing-keys="existingKeys"
+      :used-keys="usedKeys"
       @save="onSave"
     />
   </UCard>

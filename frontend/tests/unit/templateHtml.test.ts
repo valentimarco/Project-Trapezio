@@ -4,6 +4,7 @@ import StarterKit from '@tiptap/starter-kit'
 import type { CatalogField, TemplateField } from '../../app/types'
 import {
   bodyTooLarge,
+  canRenameFieldKey,
   mentionItems,
   renderSample,
   serializeFields,
@@ -135,6 +136,22 @@ describe('usedFieldKeys', () => {
 
   it('returns an empty list when there are no markers', () => {
     expect(usedFieldKeys('<p>Hello</p><div data-block="charges"></div>')).toEqual([])
+  })
+})
+
+describe('canRenameFieldKey', () => {
+  it('allows renaming keys for a new field', () => {
+    expect(canRenameFieldKey(undefined, [])).toBe(true)
+    expect(canRenameFieldKey(undefined, ['fields.crm_id'])).toBe(true)
+  })
+
+  it('allows renaming an existing field that is unused in the body', () => {
+    expect(canRenameFieldKey('crm_id', ['client.name', 'fields.other'])).toBe(true)
+  })
+
+  it('forbids renaming an existing field whose fields.<key> marker is used', () => {
+    expect(canRenameFieldKey('crm_id', ['fields.crm_id'])).toBe(false)
+    expect(canRenameFieldKey('crm_id', ['client.name', 'fields.crm_id'])).toBe(false)
   })
 })
 
