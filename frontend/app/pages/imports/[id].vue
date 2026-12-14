@@ -147,7 +147,12 @@ const { cancel, remove } = useImportActions(importId, () => job.value?.file_name
 
           <LiveCounters :job="job" />
 
-          <ReviewPlaceholder :kind="review" />
+          <PlanReview
+            v-if="review === 'plan'"
+            :import-id="importId"
+            :file-name="job.file_name"
+          />
+          <ReviewPlaceholder v-else :kind="review" />
         </template>
       </div>
     </template>
