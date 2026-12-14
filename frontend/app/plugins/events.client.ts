@@ -3,8 +3,8 @@ import type { Pinia } from 'pinia'
 import { watch } from 'vue'
 import { useEventsStore } from '../stores/events'
 import type { EventAction } from '../utils/eventRouting'
+import { planImportPatches } from '../utils/importPatch'
 import { qk } from '../utils/queryKeys'
-import type { ImportJob, ImportList, ImportListItem } from '~/types'
 
 /**
  * The app side of the event stream: opens the one global connection once
@@ -27,26 +27,23 @@ export default defineNuxtPlugin((nuxtApp) => {
       if ('invalidate' in action) {
         queryCache.invalidateQueries({ key: action.invalidate as EntryKey })
       } else if ('patchImport' in action) {
-        // Patch the counters into the cached import; the list pages cached
-        // under the same ['imports'] prefix get the fields they carry, so
-        // their rows move live too (the one(id) entry matches the same
-        // filter and is patched by the same pass).
+        // Patch the counters into the cached entries that actually carry
+        // this import — and only those. A prefix-wide `setQueriesData`
+        // would mark every matching entry a fresh success (wiping error
+        // and loading states), so the entries are inspected first and the
+        // justified writes go out one `setQueryData` at a time.
         const { id, counters } = action.patchImport
-        queryCache.setQueriesData<ImportJob | ImportList | undefined>({ key: qk.imports.all }, (previous) => {
-          if (!previous) return previous
-          if ('items' in previous) {
-            const patch: Partial<ImportListItem> = {}
-            if ('processed_rows' in counters) patch.processed_rows = counters.processed_rows
-            if ('committed_records' in counters) patch.committed_records = counters.committed_records
-            if ('total_records' in counters) patch.total_records = counters.total_records
-            return {
-              ...previous,
-              items: previous.items.map(it => it.id === id ? { ...it, ...patch } : it),
-            }
+        const cached = queryCache.getEntries({ key: qk.imports.all }).map((entry) => {
+          const state = entry.state.value
+          return {
+            key: entry.key,
+            status: state.status,
+            data: state.status === 'success' ? state.data : undefined,
           }
-          if (previous.id === id) return { ...previous, ...counters }
-          return previous
         })
+        for (const patch of planImportPatches(cached, id, counters)) {
+          queryCache.setQueryData(patch.key as EntryKey, patch.data)
+        }
       } else if ('toast' in action) {
         toast.add({
           title: action.toast.title,

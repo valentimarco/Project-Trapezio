@@ -98,6 +98,40 @@ export interface UploadState {
   error?: string
 }
 
+/** What a finished upload does with the user. */
+export type UploadArrival =
+  | { kind: 'navigate'; to: string }
+  | { kind: 'toast' }
+
+/**
+ * Where a finished upload takes the user: straight to the new import when
+ * they are still on the list, a toast with an "Open" action when they are
+ * anywhere else. The path must match `/imports` exactly — another
+ * import's review page is not "on /imports", and navigating away from it
+ * would steal the view the user is reading. The composable reads the
+ * path from `router.currentRoute.value` (the live route) at finish time:
+ * a route captured at setup would freeze at the page the dropzone
+ * mounted on.
+ */
+export function afterUploadAction(currentPath: string, importId: string): UploadArrival {
+  return currentPath === '/imports'
+    ? { kind: 'navigate', to: `/imports/${importId}` }
+    : { kind: 'toast' }
+}
+
+/**
+ * What starting a file does with the row already showing it: an active
+ * transfer is never duplicated — the new upload would resume the same
+ * tus URL and the two transfers would fight over the same offset — a
+ * paused one just resumes, anything else (no row, done, errored) starts
+ * fresh.
+ */
+export function restartDecision(state: UploadState['state'] | undefined): 'new' | 'ignore' | 'resume' {
+  if (state === 'uploading') return 'ignore'
+  if (state === 'paused') return 'resume'
+  return 'new'
+}
+
 // Module level, so uploads survive navigating between pages. The live tus
 // objects sit outside Vue: the reactive rows carry everything the UI shows.
 const uploads = ref<UploadState[]>([])
@@ -106,10 +140,11 @@ const liveUploads = new Map<string, Upload>()
 /**
  * `const { uploads, start, pause, resume, cancel } = useUpload()`. Every
  * call shares the same module-level rows; `start` refuses an unsupported
- * file client-side (no tus request at all), resumes a stored attempt of
- * the same file, and on success resolves the new import, refreshes the
- * list, and either navigates to it (the user is still on `/imports`) or
- * toasts an "Open" action.
+ * file client-side (no tus request at all), never starts a second
+ * transfer while one for the same file is active (a paused one resumes),
+ * and on success resolves the new import, refreshes the list, and either
+ * navigates to it (the user is still on `/imports`, read from the live
+ * router) or toasts an "Open" action.
  */
 export function useUpload(): {
   uploads: Ref<UploadState[]>
@@ -122,7 +157,12 @@ export function useUpload(): {
   const { api, unwrap } = useApi()
   const queryCache = useQueryCache()
   const toast = useToast()
-  const route = useRoute()
+  // The app-global router, captured at setup: its `currentRoute` always
+  // reads the route that is live when an upload finishes — long after
+  // this component may have unmounted. (A `useRoute()` object would be
+  // the one injected for the page the dropzone mounted on, frozen once
+  // that page is replaced.)
+  const router = useRouter()
 
   /** `GET /imports?upload_id=`: the import of one upload, when the header was missing. */
   async function findByUpload(uploadId: string): Promise<string | null> {
@@ -156,8 +196,9 @@ export function useUpload(): {
       entry.duplicateOf = duplicateOf
       return
     }
-    if (route.path === '/imports' || route.path.startsWith('/imports/')) {
-      navigateTo(`/imports/${id}`)
+    const arrival = afterUploadAction(router.currentRoute.value.path, id)
+    if (arrival.kind === 'navigate') {
+      navigateTo(arrival.to)
     } else {
       toast.add({
         title: `“${entry.fileName}” was imported`,
@@ -196,6 +237,17 @@ export function useUpload(): {
     }
 
     const key = idempotencyKey(file)
+    // One tus transfer per file: an active upload keeps running (a second
+    // one would resume the same upload URL and conflict with it), a
+    // paused one just resumes. Only a missing, done or errored row
+    // starts fresh.
+    const restart = restartDecision(entryOf(key)?.state)
+    if (restart === 'ignore') return
+    if (restart === 'resume') {
+      resume(key)
+      return
+    }
+
     const entry = reactive<UploadState>({
       key,
       fileName: file.name,
@@ -203,10 +255,16 @@ export function useUpload(): {
       bytesTotal: file.size,
       state: 'uploading',
     })
-    // A row for the same file (an earlier attempt) gives way to this one.
+    // A previous row for this file (an errored or finished attempt)
+    // gives way to this one.
     const existing = uploads.value.findIndex(u => u.key === key)
     if (existing === -1) uploads.value.push(entry)
     else uploads.value.splice(existing, 1, entry)
+
+    // Whatever instance still sits under this key (the row just replaced)
+    // is aborted before the new upload takes over, so its callbacks can
+    // never fire a second navigation.
+    liveUploads.get(key)?.abort().catch(() => {})
 
     let headerId: string | null = null
     let upload: Upload
