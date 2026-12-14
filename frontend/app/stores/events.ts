@@ -132,17 +132,26 @@ export const useEventsStore = defineStore('events', () => {
    * Routes one event and returns the actions to apply (toasts already
    * dropped for replays). `{ live: true }` forces the fresh path — the
    * mock emitter uses it, so scripted events always surface.
+   *
+   * `{ history: true }` marks a per-import stream's history: the event is
+   * always a replay (no toasts, invalidations and bookkeeping kept,
+   * listeners hear `isReplay === true`) and never reads or moves the
+   * last-seen cursor — the global stream owns the cursor and the toasts.
+   * If both flags are passed, `history` wins.
    */
-  function ingest(e: GyverEvent, opts: { live?: boolean } = {}): EventAction[] {
-    let replay = false
+  function ingest(e: GyverEvent, opts: { live?: boolean; history?: boolean } = {}): EventAction[] {
+    const history = opts.history === true
+    let replay = history
     if (e.type === 'notification') {
-      replay = opts.live !== true && lastSeenId.value !== null && e.id <= lastSeenId.value
-      // Only real stream frames move the persisted id: `live` events come
-      // from the mock layer with scripted ids that could sort above the
-      // server's UUIDv7s and poison every later replay check.
-      if (opts.live !== true && (lastSeenId.value === null || e.id > lastSeenId.value)) {
-        lastSeenId.value = e.id
-        persistLastSeenId(e.id)
+      if (!history) {
+        replay = opts.live !== true && lastSeenId.value !== null && e.id <= lastSeenId.value
+        // Only real stream frames move the persisted id: `live` events come
+        // from the mock layer with scripted ids that could sort above the
+        // server's UUIDv7s and poison every later replay check.
+        if (opts.live !== true && (lastSeenId.value === null || e.id > lastSeenId.value)) {
+          lastSeenId.value = e.id
+          persistLastSeenId(e.id)
+        }
       }
       if (e.data.kind === 'gyver_stage') recordStageEvent(e.data)
       if (e.data.kind === 'clients_created') recordClientsCreated(e.data)

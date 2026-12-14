@@ -99,7 +99,7 @@ export function useImportStream(id: MaybeRefOrGetter<string>): void {
     handle = openImportStream(
       `${apiUrl}/events/jobs/${encodeURIComponent(importId)}`,
       importId,
-      event => { store.ingest(event) },
+      event => { store.ingest(event, { history: true }) },
     )
   }
 

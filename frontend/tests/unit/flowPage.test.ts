@@ -1,6 +1,10 @@
 import { describe, expect, it, vi } from 'vitest'
+import { mountSuspended } from '@nuxt/test-utils/runtime'
+import { defineComponent, h } from 'vue'
+import { createPinia, setActivePinia } from 'pinia'
 import { handleActionError, type ActionToast } from '../../app/composables/useActionError'
-import { openImportStream } from '../../app/composables/useImportStream'
+import { openImportStream, useImportStream } from '../../app/composables/useImportStream'
+import { useEventsStore } from '../../app/stores/events'
 import { ApiError, toUiError } from '../../app/utils/apiError'
 import type { GyverEvent, WireNotification } from '../../app/utils/eventRouting'
 
@@ -107,6 +111,41 @@ describe('openImportStream', () => {
     const { source, raw } = fakeEventSource()
     const handle = openImportStream('http://api/events/jobs/I1', 'I1', () => {}, () => source)
     handle.close()
+    expect(raw.close).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('useImportStream', () => {
+  it('feeds every frame to the store with { history: true } and closes on unmount', async () => {
+    setActivePinia(createPinia())
+    const { source, raw } = fakeEventSource()
+    vi.stubGlobal('EventSource', function EventSourceFake() { return source })
+
+    const seen: GyverEvent[] = []
+    let opts: unknown
+    const Comp = defineComponent({
+      setup() {
+        const store = useEventsStore()
+        const original = store.ingest
+        store.ingest = ((event, options) => {
+          seen.push(event)
+          opts = options
+          return original(event, options)
+        }) as typeof store.ingest
+        useImportStream('I1')
+        return () => h('div')
+      },
+    })
+
+    const wrapper = await mountSuspended(Comp)
+    try {
+      raw.emit('progress', { data: JSON.stringify({ import_job_id: 'I1', counters: { done_chunks: 1, total_chunks: 2 } }) })
+      expect(seen).toEqual([{ type: 'progress', data: { import_job_id: 'I1', counters: { done_chunks: 1, total_chunks: 2 } } }])
+      expect(opts).toEqual({ history: true })
+    } finally {
+      wrapper.unmount()
+      vi.unstubAllGlobals()
+    }
     expect(raw.close).toHaveBeenCalledTimes(1)
   })
 })
