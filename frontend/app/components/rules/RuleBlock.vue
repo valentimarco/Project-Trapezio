@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import type { Rule, RuleType, RuleTypeInfo } from '~/types'
-import { isValidEmail } from '~/utils/email'
-import { typeLabel } from '~/utils/rules'
+import { courtesyEmails, typeLabel } from '~/utils/rules'
 
 type RulePhase = RuleTypeInfo['phase']
 
@@ -64,7 +63,16 @@ const externalId = computed(() => (props.rule.type === 'require_external_id' ? p
 const payment = computed(() => (props.rule.type === 'payment_terms' ? props.rule : null))
 const courtesy = computed(() => (props.rule.type === 'courtesy_copies' ? props.rule : null))
 
+const emailInput = ref<string[]>([])
 const emailError = ref('')
+
+// Keep the tags input's local draft: a mistyped address stays visible with
+// its inline error (the model only ever receives valid addresses). Re-sync
+// only when the parent replaces the rule (discard, reseed, reorder).
+watch(() => props.rule, (rule) => {
+  emailInput.value = rule.type === 'courtesy_copies' ? [...rule.emails] : []
+  emailError.value = ''
+}, { immediate: true })
 
 function setAnchor(value: unknown): void {
   if (!billing.value) return
@@ -92,15 +100,10 @@ function setDays(value: unknown): void {
 
 function setEmails(value: unknown): void {
   if (!courtesy.value) return
-  const incoming = Array.isArray(value) ? value.map(item => String(item).trim()) : []
-  const valid: string[] = []
-  let invalid = false
-  for (const email of incoming) {
-    if (email !== '' && isValidEmail(email)) valid.push(email)
-    else invalid = true
-  }
-  emailError.value = invalid ? 'Enter a valid email' : ''
-  courtesy.value.emails = valid
+  const next = courtesyEmails(value)
+  emailInput.value = next.input
+  emailError.value = next.error
+  courtesy.value.emails = next.valid
 }
 </script>
 
@@ -221,7 +224,7 @@ function setEmails(value: unknown): void {
         help="Press Enter or comma to add each address."
       >
         <UInputTags
-          :model-value="courtesy.emails"
+          :model-value="emailInput"
           placeholder="name@example.com"
           class="w-full"
           @update:model-value="setEmails"

@@ -139,6 +139,22 @@ export function ruleFieldErrors(fields: Record<string, string>): Record<number, 
   return result
 }
 
+/**
+ * Splits the tags input's value into the typed list (kept in the input,
+ * invalid entries included) and the valid addresses that go into the model,
+ * with the inline error while anything is rejected.
+ */
+export function courtesyEmails(incoming: unknown): { input: string[]; valid: string[]; error: string } {
+  const list = Array.isArray(incoming) ? incoming.map(item => String(item).trim()) : []
+  const valid: string[] = []
+  let invalid = false
+  for (const email of list) {
+    if (email !== '' && isValidEmail(email)) valid.push(email)
+    else invalid = true
+  }
+  return { input: list, valid, error: invalid ? 'Enter a valid email' : '' }
+}
+
 /** The strict `PUT /clients/{id}/rules` body: only schema keys, ids only when present, emails cloned. */
 export function rulesToInput(rules: Rule[], templateId: string | null): RuleSetInput {
   const clean = rules.map((rule): Rule => {

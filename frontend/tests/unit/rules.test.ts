@@ -3,6 +3,7 @@ import type { Rule, RuleSetInput, RuleType, RuleTypeInfo } from '../../app/types
 import {
   canAdd,
   canSaveRules,
+  courtesyEmails,
   describeRules,
   isDirty,
   moveRule,
@@ -123,6 +124,24 @@ describe('describeRules', () => {
       { type: 'courtesy_copies', emails: ['a@x.it', 'b@x.it'] },
       { type: 'payment_terms', days: 30 },
     ] as Rule[])).toBe('An invoice for Acme becomes Ready as soon as its data is complete. Due 30 days after issue. Copies to 2 addresses.')
+  })
+})
+
+describe('courtesyEmails', () => {
+  it('keeps the typed list as the input while the model only gets valid addresses', () => {
+    expect(courtesyEmails(['ok@x.it', ' bad', 'two@x.it '])).toEqual({
+      input: ['ok@x.it', 'bad', 'two@x.it'],
+      valid: ['ok@x.it', 'two@x.it'],
+      error: 'Enter a valid email',
+    })
+  })
+
+  it('clears the error once every entry is valid', () => {
+    expect(courtesyEmails(['ok@x.it'])).toEqual({
+      input: ['ok@x.it'],
+      valid: ['ok@x.it'],
+      error: '',
+    })
   })
 })
 
