@@ -1,0 +1,81 @@
+<script setup lang="ts">
+import { useQuery, type EntryKey } from '@pinia/colada'
+import { ApiError } from '~/utils/apiError'
+import { qk } from '~/utils/queryKeys'
+import { useInvoicePdf } from '~/composables/useInvoiceEditor'
+
+/**
+ * The backend-rendered invoice preview. Its query lives under the invoice's
+ * detail key (`['invoices', id, 'preview']`), so an event that invalidates
+ * the invoice also refreshes the preview, and every editor write explicitly
+ * invalidates it too. The HTML is rendered in a fully sandboxed iframe:
+ * the `sandbox=""` attribute forbids scripts, forms, popups and same-origin
+ * access.
+ */
+const props = defineProps<{
+  invoiceId: string
+}>()
+
+const { billing, unwrap } = useApi()
+const { downloading, download } = useInvoicePdf(() => props.invoiceId)
+
+const { data: html, error, isLoading, refetch } = useQuery<string, ApiError>({
+  key: () => [...qk.invoices.one(props.invoiceId), 'preview'] as EntryKey,
+  query: () => unwrap(billing.GET('/invoices/{id}/preview', {
+    params: { path: { id: props.invoiceId } },
+    parseAs: 'text',
+  })),
+})
+
+function retry(): void {
+  void refetch()
+}
+</script>
+
+<template>
+  <UCard>
+    <template #header>
+      <div class="flex items-center justify-between gap-2">
+        <span class="font-semibold text-highlighted">Preview</span>
+        <UButton
+          color="neutral"
+          variant="outline"
+          size="sm"
+          icon="i-lucide-download"
+          label="Download PDF"
+          :loading="downloading"
+          @click="download()"
+        />
+      </div>
+    </template>
+
+    <USkeleton v-if="isLoading" class="h-[520px] w-full" />
+
+    <UAlert
+      v-else-if="error"
+      color="error"
+      icon="i-lucide-circle-alert"
+      title="Cannot load the preview"
+      :description="error.ui.message"
+    >
+      <template #actions>
+        <UButton
+          color="neutral"
+          variant="outline"
+          size="xs"
+          icon="i-lucide-refresh-cw"
+          label="Retry"
+          @click="retry"
+        />
+      </template>
+    </UAlert>
+
+    <iframe
+      v-else-if="html !== undefined"
+      sandbox=""
+      :srcdoc="html"
+      title="Invoice preview"
+      class="w-full h-[520px] rounded-md ring ring-default"
+    />
+  </UCard>
+</template>
