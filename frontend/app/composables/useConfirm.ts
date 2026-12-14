@@ -12,8 +12,11 @@ export interface ConfirmOptions {
 
 /**
  * `const confirm = useConfirm()` → `await confirm({ title, description, confirmLabel, danger?, inUse? })`:
- * `true` when the user confirmed, `false` for Cancel, Close or an
- * `in_use` list that leaves nothing to confirm. Built on `useOverlay`
+ * `true` only when the user pressed the confirm button. Every other path —
+ * Cancel, Close, an `in_use` list that leaves nothing to confirm, and the
+ * dismissals that emit no value at all (Esc, a click outside, the header's
+ * X, which the overlay resolves as `undefined`) — normalises to `false`,
+ * so the promise always settles with a strict boolean. Built on `useOverlay`
  * and `ConfirmModal`, after the composable in the Nuxt UI docs.
  */
 export function useConfirm(): (o: ConfirmOptions) => Promise<boolean> {
@@ -24,6 +27,8 @@ export function useConfirm(): (o: ConfirmOptions) => Promise<boolean> {
       destroyOnClose: true,
       props: o,
     })
-    return modal.open()
+    // A dismissal closes the overlay without a `close` value (`after:leave`
+    // → `close(id)`), which resolves the raw promise with `undefined`.
+    return modal.open().then(v => v === true)
   }
 }

@@ -3,11 +3,13 @@ import type { InUseDetail } from '~/types'
 
 /**
  * The confirmation behind every destructive action ("Visual design": a
- * `UModal` built with `useOverlay`, stating what will happen). When the
- * action is refused with a `409 in_use`, `inUse` lists what still
- * references the record: there is nothing left to confirm, so only
- * "Close" stays. Task 14 renders the list through `inUseText`; until
- * then each entry shows as `${count} ${resource}`.
+ * `UModal` built with `useOverlay`, stating what will happen). Esc, a
+ * click outside and the header's X dismiss it (Nuxt UI's default), and
+ * `useConfirm` normalises every dismissal to `false`. When the action is
+ * refused with a `409 in_use`, `inUse` lists what still references the
+ * record: there is nothing left to confirm, so only "Close" stays.
+ * Task 14 renders the list through `inUseText`; until then each entry
+ * shows as `${count} ${resource}`.
  */
 defineProps<{
   title: string
@@ -24,7 +26,6 @@ const emit = defineEmits<{ close: [confirmed: boolean] }>()
   <UModal
     :title="title"
     :description="description"
-    :dismissible="false"
     :ui="{ footer: 'justify-end' }"
   >
     <template #body>
