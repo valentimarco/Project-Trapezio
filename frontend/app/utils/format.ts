@@ -50,12 +50,31 @@ export function formatDate(v: string | null | undefined): string {
   return m ? `${m[3]}/${m[2]}/${m[1]}` : DASH
 }
 
-/** ISO `"2026-03-01T14:30:00Z"` → `"01/03/2026 14:30"`, shown as sent (no timezone shift). */
+/** Formats an RFC 3339 timestamp for the Rome timezone the users live in. */
+const romeDateTime = new Intl.DateTimeFormat('it-IT', {
+  timeZone: 'Europe/Rome',
+  day: '2-digit',
+  month: '2-digit',
+  year: 'numeric',
+  hour: '2-digit',
+  minute: '2-digit',
+  hourCycle: 'h23',
+})
+
+/**
+ * ISO `"2026-03-01T14:30:00Z"` → `"01/03/2026 15:30"`: the API sends UTC and
+ * the UI shows it as wall-clock time in Europe/Rome (UTC+1 winter, UTC+2
+ * summer; explicit offsets in the string are honoured). A timestamp, not a
+ * billing value, so `Date`/`Intl` are fine here.
+ */
 export function formatDateTime(iso: string | null | undefined): string {
   if (typeof iso !== 'string') return DASH
-  const m = iso.match(/^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2})/)
-  if (!m) return DASH
-  return `${formatDate(m[1])} ${m[2]}`
+  const date = new Date(iso)
+  if (Number.isNaN(date.getTime())) return DASH
+  const parts = romeDateTime.formatToParts(date)
+  const get = (type: Intl.DateTimeFormatPartTypes): string =>
+    parts.find(part => part.type === type)?.value ?? ''
+  return `${get('day')}/${get('month')}/${get('year')} ${get('hour')}:${get('minute')}`
 }
 
 /** `1153433` → `"1.1 MB"`; one decimal for KB/MB/GB/TB, base 1024, plain bytes below 1024. */
@@ -82,7 +101,8 @@ export function formatBytes(n: number): string {
  * - a single `,` is the decimal separator;
  * - a single `.` reads as thousands only when no `,` is present, the part
  *   after it is exactly 3 digits and the part before it is a 1-3 digit
- *   group (`"35.000"` → `35000`, `"35000.555"` → null);
+ *   group not starting with 0 (`"35.000"` → 35000, `"35000.555"` and
+ *   `"0.500"` → null);
  * - at most 2 decimals, padded to 2.
  *
  * Returns null for anything that is not a decimal number: letters, more
@@ -129,7 +149,9 @@ export function normalizeDecimalInput(s: string): string | null {
   } else if (dots === 1) {
     const before = t.slice(0, lastDot)
     const after = t.slice(lastDot + 1)
-    if (after.length === 3 && /^\d{1,3}$/.test(before)) {
+    // Thousands only for a group that cannot start with 0: "0.500" means 0.5
+    // (and is then rejected for its three decimals), never 500.
+    if (after.length === 3 && /^[1-9]\d{0,2}$/.test(before)) {
       intPart = before + after // "35.000" → 35000
       decPart = ''
     } else {
@@ -148,14 +170,14 @@ export function normalizeDecimalInput(s: string): string | null {
 }
 
 /**
- * Joins thousands groups: the first group is 1-3 digits, every other is
- * exactly 3 (`"35.000"` → `"35000"`, `"1.234.5"` → null).
- * The separator must actually occur in `intPart`.
+ * Joins thousands groups: the first group is 1-3 digits not starting with 0,
+ * every other is exactly 3 (`"35.000"` → `"35000"`, `"1.234.5"` → null,
+ * `"0.500"` → null). The separator must actually occur in `intPart`.
  */
 function parseThousands(intPart: string, sep: string): string | null {
   const groups = intPart.split(sep)
   const first = groups[0]
-  if (first === undefined || !/^\d{1,3}$/.test(first)) return null
+  if (first === undefined || !/^[1-9]\d{0,2}$/.test(first)) return null
   for (let i = 1; i < groups.length; i++) {
     if (!/^\d{3}$/.test(groups[i] ?? '')) return null
   }

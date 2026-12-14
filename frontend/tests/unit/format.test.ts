@@ -14,7 +14,11 @@ describe('format', () => {
     expect(formatPercent('15.50')).toBe('15,50%'); expect(formatDate('2026-03-01')).toBe('01/03/2026'); expect(formatDate(null)).toBe('—')
   })
   it('date time', () => {
-    expect(formatDateTime('2026-03-01T14:30:00Z')).toBe('01/03/2026 14:30'); expect(formatDateTime(null)).toBe('—')
+    // API timestamps are UTC and are shown in Europe/Rome (UTC+1 winter, UTC+2 summer).
+    expect(formatDateTime('2026-03-01T14:30:00Z')).toBe('01/03/2026 15:30')
+    expect(formatDateTime('2026-07-01T14:30:00Z')).toBe('01/07/2026 16:30')
+    expect(formatDateTime('2026-03-01T14:30:00+01:00')).toBe('01/03/2026 14:30')
+    expect(formatDateTime(null)).toBe('—'); expect(formatDateTime('garbage')).toBe('—')
   })
   it('bytes', () => { expect(formatBytes(1153433)).toBe('1.1 MB'); expect(formatBytes(900)).toBe('900 B') })
   it('normalizeDecimalInput', () => {
@@ -36,6 +40,13 @@ describe('format', () => {
     expect(normalizeDecimalInput('35.000.000')).toBe('35000000.00'); expect(normalizeDecimalInput('12345.678')).toBeNull()
     // English grouping works too when a decimal separator disambiguates it.
     expect(normalizeDecimalInput('35,000.50')).toBe('35000.50')
+  })
+  it('normalizeDecimalInput rejects leading-zero thousands groups', () => {
+    // "0.500" is zero with three decimals (rejected), never "500": a leading-zero
+    // group is not Italian thousands, so the dot falls through to a decimal dot.
+    expect(normalizeDecimalInput('0.500')).toBeNull(); expect(normalizeDecimalInput('0.125')).toBeNull(); expect(normalizeDecimalInput('00.500')).toBeNull()
+    expect(normalizeDecimalInput('1.000')).toBe('1000.00'); expect(normalizeDecimalInput('35.000')).toBe('35000.00')
+    expect(normalizeDecimalInput('0,5')).toBe('0.50'); expect(normalizeDecimalInput('0.5')).toBe('0.50'); expect(normalizeDecimalInput('0.50')).toBe('0.50')
   })
   it('statusColor', () => {
     expect(statusColor('import', 'awaiting_matches')).toBe('warning'); expect(statusColor('import', 'failed')).toBe('error')
