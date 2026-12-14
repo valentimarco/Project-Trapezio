@@ -6,7 +6,9 @@ import { createAttributeFields, normalizeAttribute } from '~/utils/matches'
 /**
  * The inline create form of one match (wireframe *Review 2*: "UForm ·
  * attributes (required flagged)"): one field per entity attribute, the
- * required ones marked and validated, prefilled from the match's attributes.
+ * required ones marked and validated, prefilled from the match's attributes
+ * (candidate names may be suggested from source_display by the card; role is
+ * never suggested).
  *
  * Nothing is sent from here: "Save as new" normalizes the fields and emits
  * the attributes, and the card sends the single `create` decision. Every

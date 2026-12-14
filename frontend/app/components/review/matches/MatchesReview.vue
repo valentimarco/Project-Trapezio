@@ -8,9 +8,12 @@ import { ApiError } from '~/utils/apiError'
 import { pickDemoChoice } from '~/utils/demoAcceptAll' // TODO(demo): remove
 import { useMatchDraftsStore } from '~/stores/matchDrafts'
 import {
+  candidateAttributeLabels,
   decisionInput,
+  missingCandidateAttributes,
   normalizeMatchStage,
   pendingFirst,
+  requiredCreateAttributes,
   type MatchChoice,
   type MatchStage,
 } from '~/utils/matches'
@@ -128,6 +131,27 @@ const { data: matchesData, error: matchesError, isPending: matchesPending } = us
 const matches = computed(() => pendingFirst(matchesData.value?.items ?? []))
 const matchesTotal = computed(() => matchesData.value?.total ?? 0)
 
+// Loaded candidate create decisions missing first name, last name or role.
+// The server still decides whether the diff can start; this only flags them.
+const flaggedCandidates = computed(() =>
+  matches.value.filter(match => missingCandidateAttributes(match).length > 0),
+)
+const flaggedCandidateCount = computed(() => flaggedCandidates.value.length)
+const flaggedCandidateMissingLabels = computed(() => {
+  const missing = new Set<string>()
+  for (const match of flaggedCandidates.value) {
+    for (const key of missingCandidateAttributes(match)) missing.add(key)
+  }
+  return candidateAttributeLabels(requiredCreateAttributes('candidate').filter(key => missing.has(key)))
+})
+const flaggedCandidateAlert = computed(() => {
+  const count = flaggedCandidateCount.value
+  const labels = flaggedCandidateMissingLabels.value.join(', ')
+  return count === 1
+    ? `1 candidate to create is missing: ${labels}, fix it before the diff`
+    : `${count} candidates to create are missing: ${labels}, fix them before the diff`
+})
+
 // -- Counts per entity (pending only) ------------------------------------
 function usePendingCount(target: MatchEntity) {
   return useQuery<{ total: number }, ApiError>({
@@ -157,14 +181,12 @@ const pendingTotal = computed(() =>
 
 const entityTabs = computed<TabsItem[]>(() => ENTITIES.map((item) => {
   const count = counts.value[item.value]
+  const flagged = item.value === 'candidate' ? flaggedCandidateCount.value : 0
   return {
     label: item.label,
     value: item.value,
-    badge: {
-      color: count > 0 ? 'warning' as const : 'neutral' as const,
-      variant: 'subtle' as const,
-      label: String(count),
-    },
+    pending: count,
+    flagged,
   }
 }))
 
@@ -423,7 +445,32 @@ async function startDiff(): Promise<void> {
         </div>
       </div>
 
-      <UTabs v-model="entity" :items="entityTabs" variant="link" :content="false" />
+      <UTabs v-model="entity" :items="entityTabs" variant="link" :content="false">
+        <template #trailing="{ item }">
+          <div class="flex items-center gap-1">
+            <UBadge
+              :color="item.pending > 0 ? 'warning' : 'neutral'"
+              variant="subtle"
+              :label="String(item.pending)"
+            />
+            <UBadge
+              v-if="item.flagged > 0"
+              size="sm"
+              color="warning"
+              variant="subtle"
+              icon="i-lucide-triangle-alert"
+              :label="String(item.flagged)"
+            />
+          </div>
+        </template>
+      </UTabs>
+
+      <UAlert
+        v-if="flaggedCandidateCount > 0"
+        color="warning"
+        icon="i-lucide-triangle-alert"
+        :title="flaggedCandidateAlert"
+      />
 
       <template v-if="matchesPending && !matchesData">
         <USkeleton class="h-32 w-full" />

@@ -263,8 +263,10 @@ async function decideMatchThroughUi(
     const split = splitDisplayName(match.source_display)
     const first = form.getByLabel('First name')
     const last = form.getByLabel('Last name')
+    const role = form.getByLabel('Role')
     if (await first.inputValue() === '') await first.fill(stringAttribute(match, 'first_name') || split.first_name)
     if (await last.inputValue() === '') await last.fill(stringAttribute(match, 'last_name') || split.last_name)
+    if (await role.inputValue() === '') await role.fill('Developer')
   } else {
     const name = form.getByLabel('Name')
     if (await name.inputValue() === '') await name.fill(match.source_display)

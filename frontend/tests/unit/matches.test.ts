@@ -1,17 +1,21 @@
 import { describe, expect, it } from 'vitest'
 import type { Match, MatchSuggestion } from '../../app/types'
 import {
+  candidateAttributeLabels,
   createAttributeFields,
   createPendingTracker,
   decisionInput,
   decisionTargetLabel,
   mergeRowFormValues,
+  missingCandidateAttributes,
   missingRequired,
   normalizeAttribute,
   normalizeMatchStage,
   pendingFirst,
+  prefilledCreateAttributes,
   requiredCreateAttributes,
   rowPatch,
+  splitCandidateName,
   suggestionLabel,
 } from '../../app/utils/matches'
 
@@ -71,7 +75,7 @@ describe('decisionInput', () => {
   })
 
   it('required attributes', () => {
-    expect(requiredCreateAttributes('candidate')).toEqual(['first_name', 'last_name'])
+    expect(requiredCreateAttributes('candidate')).toEqual(['first_name', 'last_name', 'role'])
   })
 
   it('create without attributes carries no attributes key', () => {
@@ -89,6 +93,10 @@ describe('requiredCreateAttributes', () => {
     expect(requiredCreateAttributes('client')).toEqual(['fee_percentage'])
   })
 
+  it('candidates need both names and a role', () => {
+    expect(requiredCreateAttributes('candidate')).toEqual(['first_name', 'last_name', 'role'])
+  })
+
   it('account managers need nothing', () => {
     expect(requiredCreateAttributes('account_manager')).toEqual([])
   })
@@ -104,13 +112,13 @@ describe('createAttributeFields', () => {
     ])
   })
 
-  it('describes the candidate attributes with both names required', () => {
+  it('describes the candidate attributes with both names and the role required', () => {
     expect(createAttributeFields('candidate')).toEqual([
       { key: 'first_name', label: 'First name', input: 'text', required: true },
       { key: 'last_name', label: 'Last name', input: 'text', required: true },
       { key: 'birth_date', label: 'Birth date', input: 'date', required: false },
       { key: 'nationality', label: 'Nationality', input: 'text', required: false },
-      { key: 'role', label: 'Role', input: 'text', required: false },
+      { key: 'role', label: 'Role', input: 'text', required: true },
     ])
   })
 
@@ -124,8 +132,8 @@ describe('createAttributeFields', () => {
 
 describe('missingRequired', () => {
   it('names every required key that is absent or blank', () => {
-    expect(missingRequired('candidate', { first_name: 'Mario', last_name: '  ' })).toEqual(['last_name'])
-    expect(missingRequired('candidate', {})).toEqual(['first_name', 'last_name'])
+    expect(missingRequired('candidate', { first_name: 'Mario', last_name: '  ', role: 'Dev' })).toEqual(['last_name'])
+    expect(missingRequired('candidate', {})).toEqual(['first_name', 'last_name', 'role'])
   })
 
   it('accepts a client with a fee and needs nothing else', () => {
@@ -135,6 +143,127 @@ describe('missingRequired', () => {
 
   it('account managers have no required attribute', () => {
     expect(missingRequired('account_manager', {})).toEqual([])
+  })
+})
+
+describe('missingCandidateAttributes', () => {
+  it('flags a candidate create lacking any of the three, in stable order', () => {
+    expect(missingCandidateAttributes(m('M1', { entity: 'candidate', decision: 'create', attributes: {} })))
+      .toEqual(['first_name', 'last_name', 'role'])
+    expect(missingCandidateAttributes(m('M1', {
+      entity: 'candidate',
+      decision: 'create',
+      attributes: { first_name: 'Mario', last_name: 'Rossi' },
+    }))).toEqual(['role'])
+    expect(missingCandidateAttributes(m('M1', {
+      entity: 'candidate',
+      decision: 'create',
+      attributes: { role: 'Dev' },
+    }))).toEqual(['first_name', 'last_name'])
+  })
+
+  it('treats blank values as missing and complete ones as clean', () => {
+    expect(missingCandidateAttributes(m('M1', {
+      entity: 'candidate',
+      decision: 'create',
+      attributes: { first_name: 'Mario', last_name: 'Rossi', role: '  ' },
+    }))).toEqual(['role'])
+    expect(missingCandidateAttributes(m('M1', {
+      entity: 'candidate',
+      decision: 'create',
+      attributes: { first_name: 'Mario', last_name: 'Rossi', role: 'Dev' },
+    }))).toEqual([])
+  })
+
+  it('ignores non-create decisions and other entities', () => {
+    expect(missingCandidateAttributes(m('M1', { entity: 'candidate', decision: 'pending', attributes: {} }))).toEqual([])
+    expect(missingCandidateAttributes(m('M1', { entity: 'candidate', decision: 'link', attributes: {} }))).toEqual([])
+    expect(missingCandidateAttributes(m('M1', { entity: 'candidate', decision: 'merge', attributes: {} }))).toEqual([])
+    expect(missingCandidateAttributes(m('M1', { entity: 'client', decision: 'create', attributes: {} }))).toEqual([])
+  })
+
+  it('formats the missing attribute labels for the badge and the alert', () => {
+    expect(candidateAttributeLabels(['role'])).toEqual(['role'])
+    expect(candidateAttributeLabels(['first_name', 'role'])).toEqual(['first name', 'role'])
+    expect(candidateAttributeLabels(['first_name', 'last_name', 'role'])).toEqual(['first name', 'last name', 'role'])
+  })
+})
+
+describe('splitCandidateName', () => {
+  it('splits a two-word name', () => {
+    expect(splitCandidateName('Alberto Marchetti')).toEqual({ first_name: 'Alberto', last_name: 'Marchetti' })
+  })
+
+  it('keeps particles with the surname', () => {
+    expect(splitCandidateName('Marco De Luca')).toEqual({ first_name: 'Marco', last_name: 'De Luca' })
+    expect(splitCandidateName('Anna Della Rovere')).toEqual({ first_name: 'Anna', last_name: 'Della Rovere' })
+    expect(splitCandidateName('Luca Di Maio')).toEqual({ first_name: 'Luca', last_name: 'Di Maio' })
+    expect(splitCandidateName('Maria van Beethoven')).toEqual({ first_name: 'Maria', last_name: 'van Beethoven' })
+    expect(splitCandidateName('Maria Rita Dal Ponte')).toEqual({ first_name: 'Maria Rita', last_name: 'Dal Ponte' })
+  })
+
+  it('puts a one-word name in first_name', () => {
+    expect(splitCandidateName('Cher')).toEqual({ first_name: 'Cher', last_name: '' })
+  })
+
+  it('returns empty values for an empty or blank display', () => {
+    expect(splitCandidateName('')).toEqual({ first_name: '', last_name: '' })
+    expect(splitCandidateName('   ')).toEqual({ first_name: '', last_name: '' })
+  })
+})
+
+describe('prefilledCreateAttributes', () => {
+  it('fills missing candidate names from source_display and never prefills role', () => {
+    const match = m('M1', {
+      entity: 'candidate',
+      source_display: 'Alberto Marchetti',
+      attributes: {},
+    })
+    expect(prefilledCreateAttributes(match)).toEqual({ first_name: 'Alberto', last_name: 'Marchetti' })
+    expect('role' in prefilledCreateAttributes(match)).toBe(false)
+  })
+
+  it('keeps attributes already present on the match', () => {
+    const match = m('M1', {
+      entity: 'candidate',
+      source_display: 'Alberto Marchetti',
+      attributes: { first_name: 'Bob', last_name: 'Smith', role: 'Dev', nationality: 'IT' },
+    })
+    expect(prefilledCreateAttributes(match)).toEqual({
+      first_name: 'Bob',
+      last_name: 'Smith',
+      role: 'Dev',
+      nationality: 'IT',
+    })
+  })
+
+  it('fills only the missing name and leaves the other attributes alive', () => {
+    const match = m('M1', {
+      entity: 'candidate',
+      source_display: 'Marco De Luca',
+      attributes: { first_name: 'Mario', role: 'Dev' },
+    })
+    expect(prefilledCreateAttributes(match)).toEqual({
+      first_name: 'Mario',
+      last_name: 'De Luca',
+      role: 'Dev',
+    })
+  })
+
+  it('leaves other entities untouched', () => {
+    const match = m('M1', { entity: 'client', source_display: 'Acme spa', attributes: { name: 'Acme' } })
+    expect(prefilledCreateAttributes(match)).toEqual({ name: 'Acme' })
+  })
+
+  it('does not mutate the match attributes', () => {
+    const attributes = {}
+    const match = m('M1', {
+      entity: 'candidate',
+      source_display: 'Cher',
+      attributes,
+    })
+    expect(prefilledCreateAttributes(match)).toEqual({ first_name: 'Cher' })
+    expect(attributes).toEqual({})
   })
 })
 

@@ -69,7 +69,7 @@ export function requiredCreateAttributes(entity: MatchEntity): string[] {
     case 'client':
       return ['fee_percentage']
     case 'candidate':
-      return ['first_name', 'last_name']
+      return ['first_name', 'last_name', 'role']
     case 'account_manager':
       return []
   }
@@ -106,7 +106,7 @@ export function createAttributeFields(entity: MatchEntity): {
           { key: 'last_name', label: 'Last name', input: 'text', required: true },
           { key: 'birth_date', label: 'Birth date', input: 'date', required: false },
           { key: 'nationality', label: 'Nationality', input: 'text', required: false },
-          { key: 'role', label: 'Role', input: 'text', required: false },
+          { key: 'role', label: 'Role', input: 'text', required: true },
         ]
       case 'account_manager':
         return [
@@ -128,6 +128,71 @@ function isBlank(value: unknown): boolean {
 /** The required attribute keys that are absent or blank in `attributes`. */
 export function missingRequired(entity: MatchEntity, attributes: Record<string, unknown>): string[] {
   return requiredCreateAttributes(entity).filter(key => isBlank(attributes[key]))
+}
+
+/**
+ * A candidate create decision is flagged when its saved attributes lack any
+ * of first_name, last_name or role; other decisions and entities are never
+ * flagged. The missing keys keep the required order.
+ */
+export function missingCandidateAttributes(match: Match): string[] {
+  if (match.entity !== 'candidate' || match.decision !== 'create') return []
+  return missingRequired('candidate', match.attributes ?? {})
+}
+
+const CANDIDATE_ATTRIBUTE_LABELS: Record<string, string> = {
+  first_name: 'first name',
+  last_name: 'last name',
+  role: 'role',
+}
+
+/** Human labels for the candidate create badge and alert ("first name", "role"). */
+export function candidateAttributeLabels(keys: string[]): string[] {
+  return keys.map(key => CANDIDATE_ATTRIBUTE_LABELS[key] ?? key)
+}
+
+const SURNAME_PARTICLES = new Set([
+  'di', 'de', 'da', 'del', 'della', 'dei', 'lo', 'la', 'dal', 'van', 'von', 'mc',
+])
+
+/**
+ * The e2e test's display-name heuristic: split the last whitespace-separated
+ * unit as the surname, keeping the particles di/de/da/del/della/dei/lo/la/
+ * dal/van/von/mc attached to the following word. A one-word name goes to
+ * first_name; an empty display gives two empty strings.
+ */
+export function splitCandidateName(display: string): { first_name: string; last_name: string } {
+  const tokens = display.trim().split(/\s+/).filter(Boolean)
+  const units: string[] = []
+  for (let i = 0; i < tokens.length; i++) {
+    const token = tokens[i]!
+    if (SURNAME_PARTICLES.has(token.toLowerCase()) && i + 1 < tokens.length) {
+      units.push(`${token} ${tokens[i + 1]!}`)
+      i++
+    } else {
+      units.push(token)
+    }
+  }
+  if (units.length === 0) return { first_name: '', last_name: '' }
+  if (units.length === 1) return { first_name: units[0]!, last_name: '' }
+  return {
+    first_name: units.slice(0, -1).join(' '),
+    last_name: units[units.length - 1]!,
+  }
+}
+
+/**
+ * The Create form's starting attributes: the match's own attributes, with
+ * missing candidate names suggested from `source_display`. `role` is never
+ * prefilled. The result is a fresh object so the match stays untouched.
+ */
+export function prefilledCreateAttributes(match: Match): Record<string, unknown> {
+  const attributes = { ...(match.attributes ?? {}) }
+  if (match.entity !== 'candidate') return attributes
+  const split = splitCandidateName(match.source_display ?? '')
+  if (isBlank(attributes.first_name) && split.first_name) attributes.first_name = split.first_name
+  if (isBlank(attributes.last_name) && split.last_name) attributes.last_name = split.last_name
+  return attributes
 }
 
 /**

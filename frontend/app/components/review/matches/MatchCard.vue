@@ -10,7 +10,14 @@ import {
   type MatchDraftTarget,
   type MatchDraftValue,
 } from '~/utils/matchDraft'
-import { decisionTargetLabel, suggestionLabel, type MatchChoice } from '~/utils/matches'
+import {
+  candidateAttributeLabels,
+  decisionTargetLabel,
+  missingCandidateAttributes,
+  prefilledCreateAttributes,
+  suggestionLabel,
+  type MatchChoice,
+} from '~/utils/matches'
 
 /**
  * One match of Review 2 (wireframe *Review 2*: "UCard · match"): the display
@@ -82,6 +89,17 @@ const modeTab = computed({
 const createValues = ref<Record<string, MatchDraftValue> | undefined>(
   restored?.create?.values ? { ...restored.create.values } : undefined,
 )
+
+// The Create form opens with the match's own attributes; a candidate whose
+// names were not split out gets a suggestion from source_display (never role).
+// Once the user edits, `createValues` holds their input and the draft keeps it.
+const createStartAttributes = computed(() => prefilledCreateAttributes(props.match))
+
+const missingAttributes = computed(() => missingCandidateAttributes(props.match))
+const missingAttributesLabel = computed(() => {
+  if (!missingAttributes.value.length) return ''
+  return `Missing: ${candidateAttributeLabels(missingAttributes.value).join(', ')}`
+})
 
 // -- Suggestions ---------------------------------------------------------
 const selectedSuggestion = ref(restored?.suggestion ?? '')
@@ -377,6 +395,13 @@ const errorOpen = computed(() => !!props.error && (errorLines.value.length > 0 |
         </UTooltip>
         <span class="text-muted text-sm">{{ match.row_count }} rows</span>
         <UBadge
+          v-if="missingAttributes.length"
+          color="warning"
+          variant="subtle"
+          icon="i-lucide-triangle-alert"
+          :label="missingAttributesLabel"
+        />
+        <UBadge
           class="ms-auto"
           :color="DECISION_COLORS[match.decision] ?? 'neutral'"
           variant="subtle"
@@ -447,7 +472,7 @@ const errorOpen = computed(() => !!props.error && (errorLines.value.length > 0 |
       <CreateAttributes
         v-else
         :entity="match.entity"
-        :attributes="createValues ?? match.attributes"
+        :attributes="createValues ?? createStartAttributes"
         :loading="pending && pendingAction === 'create'"
         @update:values="onCreateValues"
         @save="saveCreate"
