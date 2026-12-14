@@ -6,6 +6,7 @@ import { useImportActions } from '~/composables/useImportActions'
 import { useImportStream } from '~/composables/useImportStream'
 import { ApiError } from '~/utils/apiError'
 import { qk } from '~/utils/queryKeys'
+import { IMPORT_POLL_MS, shouldPollImport } from '~/utils/importPoll'
 import { deriveSteps, reviewFor } from '~/utils/stepper'
 
 /**
@@ -50,6 +51,23 @@ function retryLoad(): void {
 }
 
 const onActionError = useActionError(importId)
+
+// Safety net behind the live stream: while the pipeline is working, re-read
+// the import every few seconds so the page reaches the next step (or Done)
+// even when an event is missed. It stops on any human step or end state.
+let pollTimer: ReturnType<typeof setInterval> | undefined
+
+function stopPolling(): void {
+  if (pollTimer) clearInterval(pollTimer)
+  pollTimer = undefined
+}
+
+watch(() => job.value?.status, (status) => {
+  stopPolling()
+  if (shouldPollImport(status)) pollTimer = setInterval(retryLoad, IMPORT_POLL_MS)
+}, { immediate: true })
+
+onBeforeUnmount(stopPolling)
 
 const retryCommit = useMutation({
   mutation: () => unwrap(api.POST('/imports/{id}/commit', { params: { path: { id: importId.value } } })),
