@@ -33,7 +33,10 @@ function retry(): void {
 </script>
 
 <template>
-  <UCard>
+  <UCard
+    class="flex max-h-full flex-col md:h-full"
+    :ui="{ body: 'flex flex-1 min-h-0 flex-col overflow-y-auto' }"
+  >
     <template #header>
       <div class="flex items-center justify-between gap-2">
         <span class="font-semibold text-highlighted">Preview</span>
@@ -49,7 +52,7 @@ function retry(): void {
       </div>
     </template>
 
-    <USkeleton v-if="isLoading" class="h-[520px] w-full" />
+    <USkeleton v-if="isLoading" class="h-[520px] w-full md:h-auto md:min-h-0 md:flex-1" />
 
     <UAlert
       v-else-if="error"
@@ -75,7 +78,7 @@ function retry(): void {
       sandbox=""
       :srcdoc="html"
       title="Invoice preview"
-      class="w-full h-[520px] rounded-md ring ring-default"
+      class="h-[520px] w-full rounded-md ring ring-default md:h-auto md:min-h-0 md:flex-1"
     />
   </UCard>
 </template>

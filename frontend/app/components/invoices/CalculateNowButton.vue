@@ -6,6 +6,7 @@ import { qk } from '~/utils/queryKeys'
 import {
   isRunActive,
   latestRunKey,
+  runSummary,
   RUN_POLL_INTERVAL_MS,
   RUN_POLL_MAX_MS,
   shouldPoll,
@@ -23,6 +24,17 @@ import {
  * invalidate the same keys, so they are idempotent. The completed toast
  * belongs to the event; only a failure the poll discovers itself toasts.
  */
+
+/**
+ * `inline` is the labelled button (home, empty state); `bubble` is the
+ * round floating action button on the invoices list, with the last-run
+ * summary in its tooltip.
+ */
+const props = withDefaults(defineProps<{
+  variant?: 'inline' | 'bubble'
+}>(), {
+  variant: 'inline',
+})
 
 const { billing, unwrap } = useApi()
 const queryCache = useQueryCache()
@@ -164,7 +176,19 @@ onBeforeUnmount(stopPoll)
 </script>
 
 <template>
+  <UTooltip v-if="props.variant === 'bubble'" :text="runSummary(latestRun)">
+    <UButton
+      icon="i-lucide-calculator"
+      square
+      aria-label="Calculate invoices now"
+      class="fixed bottom-6 end-6 z-40 size-12 justify-center rounded-full p-0 shadow-lg"
+      :loading="pending || active"
+      :disabled="pending || active"
+      @click="calculate()"
+    />
+  </UTooltip>
   <UButton
+    v-else
     icon="i-lucide-calculator"
     label="Calculate now"
     :loading="pending || active"

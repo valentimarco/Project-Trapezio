@@ -467,7 +467,10 @@ function retry(): void {
             <NotesPoForm :invoice="invoice" />
           </div>
 
-          <InvoicePreview :invoice-id="invoice.id" />
+          <!-- Sticky inside the dashboard panel's scrolling body, below the navbar. -->
+          <div class="md:sticky md:top-6 md:h-[calc(100dvh-var(--ui-header-height)-3rem)] md:max-h-[calc(100dvh-var(--ui-header-height)-3rem)]">
+            <InvoicePreview :invoice-id="invoice.id" />
+          </div>
         </div>
 
         <MarkPaidModal

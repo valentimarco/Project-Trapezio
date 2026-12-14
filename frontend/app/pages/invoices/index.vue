@@ -13,7 +13,6 @@ import {
 } from '~/utils/invoiceTabs'
 import { useListRouteSync } from '~/composables/useListRouteSync'
 import { qk } from '~/utils/queryKeys'
-import { latestRunKey, runSummary } from '~/utils/runs'
 
 /**
  * Invoices (wireframe *Invoices · list*): the billing run's output, filtered
@@ -98,14 +97,6 @@ const tabs = computed<TabsItem[]>(() => INVOICE_TABS.map((entry) => {
     badge: count === undefined ? undefined : String(count),
   }
 }))
-
-// The navbar's one-line last-run summary. The button writes the same key,
-// so a start shows immediately.
-const { data: latestRunData } = useQuery({
-  key: latestRunKey,
-  query: () => unwrap(billing.GET('/billing-runs', { params: { query: { limit: 1 } } })),
-})
-const lastRun = computed(() => latestRunData.value?.items?.[0] ?? null)
 
 // "No invoices at all" vs "this view is empty": the unfiltered total.
 const { data: allInvoices } = useQuery({
@@ -201,10 +192,7 @@ const failedFilter = computed({
 <template>
   <UDashboardPanel id="invoices">
     <template #header>
-      <PageHeader title="Invoices">
-        <span class="text-muted text-sm">{{ runSummary(lastRun) }}</span>
-        <CalculateNowButton />
-      </PageHeader>
+      <PageHeader title="Invoices" />
       <UDashboardToolbar>
         <div class="flex w-full flex-wrap items-center gap-3">
           <UTabs v-model="activeTab" :items="tabs" :content="false" />
@@ -294,6 +282,12 @@ const failedFilter = computed({
           />
         </div>
       </template>
+
+      <!-- The empty "No invoices yet" state keeps its inline button instead. -->
+      <CalculateNowButton
+        v-if="error || isLoading || items.length > 0 || hasAnyInvoices"
+        variant="bubble"
+      />
     </template>
   </UDashboardPanel>
 </template>
