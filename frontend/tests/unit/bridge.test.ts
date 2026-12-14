@@ -116,8 +116,8 @@ describe('clients_created bridge', () => {
 
   it('creates exactly one clients_created notification from a completed import report', async () => {
     const events = useEventsStore()
-    const seen: GyverEvent[] = []
-    events.onEvent(e => { seen.push(e) })
+    const seen: { type: GyverEvent['type']; replay: boolean }[] = []
+    events.onEvent((e, replay) => { seen.push({ type: e.type, replay }) })
 
     await startBridge({ apiUrl: API, fetchFn: fakeFetch })
 
@@ -134,12 +134,54 @@ describe('clients_created bridge', () => {
     // the ids were copied from the real report onto overlay entries, with the real names
     expect(db.clients[RC1]).toMatchObject({ id: RC1, name: `Client ${RC1}`, created_by_import_id: IMP })
     expect(db.clients[RC2]).toMatchObject({ id: RC2, name: `Client ${RC2}`, created_by_import_id: IMP })
-    // the event reached the store as live: heard once, never moving the persisted id
-    expect(seen.map(e => e.type)).toEqual(['notification'])
+    // the start scan reached the store as history: heard once as a replay, never moving the persisted id
+    expect(seen).toEqual([{ type: 'notification', replay: true }])
     expect(events.lastSeenId).toBeNull()
     expect(localStorage.getItem('gyver.lastEventId')).toBeNull()
     // and it survives a reload
     expect(loadDb().notifications.filter(n => n.kind === 'clients_created')).toHaveLength(1)
+  })
+
+  it('the start scan stores history notifications with zero toast actions', async () => {
+    const IMP3 = '0193f100-0000-7000-8000-000000000003'
+    completedImports = [
+      { id: IMP, clients: [RC1] },
+      { id: IMP2, clients: [RC2] },
+      { id: IMP3, clients: [RC3] },
+    ]
+    const events = useEventsStore()
+    const toastTitles: string[] = []
+    events.onActions((actions) => {
+      for (const action of actions) {
+        if ('toast' in action) toastTitles.push(action.toast.title)
+      }
+    })
+
+    await startBridge({ apiUrl: API, fetchFn: fakeFetch })
+
+    expect(testDb().notifications.filter(n => n.kind === 'clients_created')).toHaveLength(3)
+    expect(toastTitles).toEqual([])
+    expect(events.lastSeenId).toBeNull()
+    expect(localStorage.getItem('gyver.lastEventId')).toBeNull()
+  })
+
+  it('a live real completed event still surfaces one clients_created toast', async () => {
+    completedImports = []
+    const events = useEventsStore()
+    const toastTitles: string[] = []
+    events.onActions((actions) => {
+      for (const action of actions) {
+        if ('toast' in action) toastTitles.push(action.toast.title)
+      }
+    })
+    await startBridge({ apiUrl: API, fetchFn: fakeFetch })
+
+    completedImports = [{ id: IMP2, clients: [RC3] }]
+    events.ingest(completedEvent('0193f000-0000-7000-8000-000000000009', IMP2))
+    await vi.waitFor(() => {
+      expect(testDb().processedImports).toEqual([IMP2])
+    })
+    expect(toastTitles.filter(title => title.includes('needs billing rules'))).toEqual(['1 new client needs billing rules'])
   })
 
   it('a second run does not duplicate the notification', async () => {

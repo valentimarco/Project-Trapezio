@@ -30,11 +30,12 @@ export function mockNotificationId(): string {
 /**
  * Emits an event into the app as if the server had sent it: the
  * notification is stored in the mock db first (the inbox, the bell and
- * a reload all see it), then ingested `{ live: true }` — always
- * surfaced as fresh, never moving the persisted last-event id, which
- * mock ids must never poison.
+ * a reload all see it), then ingested. Live mock actions (`{ live: true }`)
+ * always surface as fresh and never move the persisted last-event id,
+ * which mock ids must never poison; `{ history: true }` is for the start
+ * scan's backlog — stored, but no toast, no cursor move, no invalidation.
  */
-export function mockEmit(e: GyverEvent): void {
+export function mockEmit(e: GyverEvent, opts: { live?: boolean; history?: boolean } = {}): void {
   const db = testDb()
   if (e.type === 'notification') {
     // The billing notification kinds widen the base contract's kind; the
@@ -43,7 +44,7 @@ export function mockEmit(e: GyverEvent): void {
     saveDb(db)
   }
   try {
-    useEventsStore().ingest(e, { live: true })
+    useEventsStore().ingest(e, opts.history === true ? { history: true } : { live: opts.live !== false })
   } catch {
     // No active pinia (a node test, or before install): the notification
     // is still stored above; only the live routing is skipped.
@@ -98,7 +99,12 @@ function isRecord(v: unknown): v is Record<string, unknown> {
  * `processed` — once ever. An unreachable import is not marked, so a
  * later trigger can retry it.
  */
-async function processImport(apiUrl: string, fetchFn: typeof fetch, importId: string): Promise<void> {
+async function processImport(
+  apiUrl: string,
+  fetchFn: typeof fetch,
+  importId: string,
+  mode: 'history' | 'live',
+): Promise<void> {
   const db = testDb()
   if (db.processedImports.includes(importId) || inFlightImports.has(importId)) return
   inFlightImports.add(importId)
@@ -146,7 +152,12 @@ async function processImport(apiUrl: string, fetchFn: typeof fetch, importId: st
       created_at: new Date().toISOString(),
     } as unknown as Notification
     // Stores the notification and persists everything above in one save.
-    mockEmit({ type: 'notification', id: n.id, data: n as unknown as WireNotification })
+    // The start scan is history (no toast flood); a live completed event
+    // surfaces its toast.
+    mockEmit(
+      { type: 'notification', id: n.id, data: n as unknown as WireNotification },
+      mode === 'history' ? { history: true } : { live: true },
+    )
   } finally {
     inFlightImports.delete(importId)
   }
@@ -157,7 +168,7 @@ async function scanCompletedImports(apiUrl: string, fetchFn: typeof fetch): Prom
   const body = await fetchJson(fetchFn, `${apiUrl}/imports?status=completed&limit=50`)
   const items = isRecord(body) && Array.isArray(body.items) ? body.items : []
   for (const item of items) {
-    if (isRecord(item) && typeof item.id === 'string') await processImport(apiUrl, fetchFn, item.id)
+    if (isRecord(item) && typeof item.id === 'string') await processImport(apiUrl, fetchFn, item.id, 'history')
   }
 }
 
@@ -175,7 +186,7 @@ export function watchCompletedImports(): () => void {
     const data = e.data
     if (data.kind !== 'completed' || !data.import_job_id) return
     if (testDb().notifications.some(n => n.id === e.id)) return // one of the mock's own
-    void processImport(config.apiUrl, config.fetchFn, data.import_job_id)
+    void processImport(config.apiUrl, config.fetchFn, data.import_job_id, 'live')
   })
 }
 
