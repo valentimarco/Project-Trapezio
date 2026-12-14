@@ -35,7 +35,12 @@ const steps = computed(() => (job.value ? deriveSteps(job.value, events.stageEve
 const stopped = computed(() => steps.value.find(step => step.state === 'stopped'))
 const review = computed(() => (job.value ? reviewFor(job.value.status) : null))
 const duplicateOf = computed(() => job.value?.duplicate_of ?? null)
-const clientsCreated = computed(() => events.clientsCreated(importId.value))
+/** The created client ids: the live notification first, the report as the replayed fallback. */
+const clientIds = computed(() =>
+  events.clientsCreated(importId.value)?.client_ids
+  ?? job.value?.report?.created_entities?.clients
+  ?? [],
+)
 
 const notFound = computed(() => error.value instanceof ApiError && error.value.status === 404)
 const canRetryCommit = computed(() => job.value?.status === 'awaiting_commit' && !!job.value.error)
@@ -143,7 +148,7 @@ const { cancel, remove } = useImportActions(importId, () => job.value?.file_name
             </template>
           </UAlert>
 
-          <ClientsCreatedAlert :info="clientsCreated" />
+          <NewClientsAlert :client-ids="clientIds" />
 
           <LiveCounters :job="job" />
 
@@ -154,6 +159,7 @@ const { cancel, remove } = useImportActions(importId, () => job.value?.file_name
           />
           <MatchesReview v-else-if="review === 'matches'" :import-id="importId" />
           <ConflictsReview v-else-if="review === 'conflicts'" :import-id="importId" />
+          <ImportReport v-else-if="review === 'report'" :job="job" />
           <ReviewPlaceholder v-else :kind="review" />
         </template>
       </div>
