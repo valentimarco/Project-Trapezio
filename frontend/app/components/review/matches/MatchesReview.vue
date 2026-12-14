@@ -240,9 +240,28 @@ onUnmounted(() => {
 })
 
 // -- TODO(demo): DELETE this block, the button below, utils/demoAcceptAll.ts
-// and its test. One random decision per pending match of the page, sent as a
-// single PUT.
+// and its test. One random LINK for EVERY pending match of every entity (not
+// just the visible page: pages hold decided matches too, so a page can be
+// fully decided while hundreds are still pending), sent as a single PUT.
 const acceptAllPending = ref(false)
+
+async function demoPendingMatches(target: MatchEntity): Promise<Match[]> {
+  const items: Match[] = []
+  let offset = 0
+  for (let guard = 0; guard < 50; guard++) {
+    const result = await unwrap(api.GET('/imports/{id}/matches', {
+      params: {
+        path: { id: props.importId },
+        query: { entity: target, decision: 'pending', limit: PICKER_PAGE_SIZE, offset },
+      },
+    }))
+    const batch = result.items ?? []
+    items.push(...batch)
+    offset += batch.length
+    if (batch.length === 0 || offset >= (result.total ?? 0)) break
+  }
+  return items
+}
 
 async function demoEntityIds(target: MatchEntity): Promise<string[]> {
   if (target === 'client') {
@@ -259,29 +278,33 @@ async function demoEntityIds(target: MatchEntity): Promise<string[]> {
 
 async function acceptAllDemo(): Promise<void> {
   if (acceptAllPending.value) return
-  const targets = matches.value.filter(match => match.decision === 'pending')
-  if (!targets.length) return
 
   acceptAllPending.value = true
   try {
-    const needsEntities = targets.some(match => !match.suggestions.length)
-    const entityIds = needsEntities ? await demoEntityIds(entity.value as MatchEntity) : []
-
-    const decisions = targets.flatMap((match) => {
-      const choice = pickDemoChoice(match, entityIds)
-      return choice ? [{ match, input: decisionInput(match, choice) }] : []
-    })
-    if (!decisions.length) {
-      toast.add({ title: 'Nothing to pick from for these matches', color: 'warning' })
+    const inputs: ReturnType<typeof decisionInput>[] = []
+    let pendingCount = 0
+    for (const { value: target } of ENTITIES) {
+      const pendingMatches = await demoPendingMatches(target)
+      pendingCount += pendingMatches.length
+      const entityIds = pendingMatches.some(match => !match.suggestions.some(s => s.id))
+        ? await demoEntityIds(target)
+        : []
+      for (const match of pendingMatches) {
+        const choice = pickDemoChoice(match, entityIds)
+        if (choice) inputs.push(decisionInput(match, choice))
+      }
+    }
+    if (!inputs.length) {
+      toast.add({ title: pendingCount ? 'Nothing to pick from for the pending matches' : 'No pending matches', color: 'warning' })
       return
     }
 
     await unwrap(api.PUT('/imports/{id}/matches', {
       params: { path: { id: props.importId } },
-      body: { decisions: decisions.map(item => item.input) },
+      body: { decisions: inputs },
     }))
-    for (const { match } of decisions) matchDrafts.clear(props.importId, match.id)
-    toast.add({ title: `Accepted ${decisions.length} of ${targets.length} matches`, color: 'success' })
+    matchDrafts.clearImport(props.importId)
+    toast.add({ title: `Accepted ${inputs.length} of ${pendingCount} pending matches`, color: 'success' })
     queryCache.invalidateQueries({ key: qk.imports.matches(props.importId) as EntryKey })
     queryCache.invalidateQueries({ key: qk.imports.one(props.importId) as EntryKey })
   } catch (e) {
@@ -389,7 +412,7 @@ async function startDiff(): Promise<void> {
             icon="i-lucide-shuffle"
             label="Accept all (demo)"
             :loading="acceptAllPending"
-            :disabled="!matches.some(match => match.decision === 'pending')"
+            :disabled="pendingTotal === 0"
             @click="acceptAllDemo()"
           />
           <UButton
