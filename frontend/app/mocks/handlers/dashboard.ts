@@ -3,19 +3,24 @@ import type { HttpHandler } from 'msw'
 import { fixtureClients } from '../fixtures/clients'
 import type { MockDeps } from '../db'
 import type { Dashboard } from '~/types'
-import { corsHeaders, preflight } from './passthrough'
+import { corsHeaders, fetchDecoratedRealClients, preflight } from './passthrough'
 
 /**
  * The dashboard fake. The invoice counters are counts over the
  * scenario fixtures (counting literals, deriving nothing); the two
- * money totals are the ruling's fixed strings; the import counters and
- * the real part of `clients_rules_missing` are copied from the real
- * API's list totals, degrading to 0 when it cannot be reached (the
- * whole point of the flag is that billing pages work backend-down).
+ * money totals are the ruling's fixed strings. The import counters are
+ * copied from the real API's list totals; the real part of
+ * `clients_rules_missing` is counted over every real client decorated
+ * with `db.rules` — the same way the Clients page's `rules_missing`
+ * filter counts (the real API has no such filter), so the two numbers
+ * agree by construction. Everything degrades to the fixture-only view
+ * when the real API cannot be reached (the whole point of the flag is
+ * that billing pages work backend-down).
  *
- * The real API has no "running" filter, so `imports_running` reads one
- * filtered total per in-flight status, in parallel — a contract gap the
- * backend should one day close with a single `?running=true`.
+ * The real API has no "running" filter either, so `imports_running`
+ * reads one filtered total per in-flight status, in parallel — a
+ * contract gap the backend should one day close with a single
+ * `?running=true`.
  */
 const RUNNING_STATUSES = ['profiling', 'splitting', 'processing', 'resolving', 'diffing', 'commit_queued', 'committing'] as const
 
@@ -38,12 +43,16 @@ export function createDashboardHandlers(deps: MockDeps): HttpHandler[] {
       const origin = new URL(request.url).origin
 
       const all = Object.values(db.scenarios).map(s => s.current)
-      const [importsNeedsAction, importsRunning, realRulesMissing] = await Promise.all([
+      const [importsNeedsAction, importsRunning, realClients] = await Promise.all([
         realTotal(deps, origin, '/imports?needs_action=true&limit=1'),
         Promise.all(RUNNING_STATUSES.map(s => realTotal(deps, origin, `/imports?status=${s}&limit=1`))).then(totals => totals.reduce((a, b) => a + b, 0)),
-        realTotal(deps, origin, '/clients?rules_missing=true&limit=1'),
+        fetchDecoratedRealClients(deps, origin),
       ])
 
+      // Same two halves the Clients page's rules_missing filter adds up:
+      // the real clients not configured per db.rules (the real API cannot
+      // filter this — every page must be seen), plus the fixture ones.
+      const realRulesMissing = realClients === null ? 0 : realClients.filter(c => !c.rules_configured).length
       const dashboard: Dashboard = {
         imports_needs_action: importsNeedsAction,
         imports_running: importsRunning,

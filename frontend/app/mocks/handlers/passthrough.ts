@@ -158,6 +158,21 @@ async function fetchAllRealClients(deps: PassthroughDeps, origin: string, q: str
   return out
 }
 
+/**
+ * Every real client, decorated — exactly the view the `rules_missing`
+ * filter counts over (the real API has no such filter: it only reads
+ * `q`, so the count must be made client-side from every page). Exported
+ * for the dashboard, whose `clients_rules_missing` must equal that
+ * filter's total. Null when the real API answered with an error; an
+ * empty array when it could not be reached at all (the soft-fail the
+ * pass-through legs use too).
+ */
+export async function fetchDecoratedRealClients(deps: PassthroughDeps, origin: string): Promise<Client[] | null> {
+  const real = await fetchAllRealClients(deps, origin, null)
+  if (real instanceof Response) return null
+  return real.map(c => decorate(c, deps.db()))
+}
+
 /** Every real notification, paged through the same way, so the merge and its paging are exact. */
 async function fetchAllRealNotifications(deps: PassthroughDeps, origin: string, unreadOnly: boolean): Promise<Notification[] | Response> {
   const out: Notification[] = []

@@ -9,11 +9,13 @@ import { RUN_2 } from '../../app/mocks/fixtures/runs'
 import { createBillingRunsHandlers } from '../../app/mocks/handlers/billingRuns'
 import { createDashboardHandlers } from '../../app/mocks/handlers/dashboard'
 import { createInvoiceHandlers } from '../../app/mocks/handlers/invoices'
+import { createPassthroughHandlers } from '../../app/mocks/handlers/passthrough'
 import { createRulesHandlers } from '../../app/mocks/handlers/rules'
 import { createSettingsHandlers } from '../../app/mocks/handlers/settings'
 import { createTemplatesHandlers } from '../../app/mocks/handlers/templates'
 import { useEventsStore } from '../../app/stores/events'
 import type { GyverEvent } from '../../app/utils/eventRouting'
+import type { RuleSet } from '../../app/types'
 
 const API = 'http://localhost:8080'
 
@@ -55,7 +57,14 @@ const fakeReal = async (req: Request): Promise<Response> => {
   return json(value)
 }
 
-/** Every billing handler factory, wired like browser.ts wires them (passthrough excluded: it has its own suite). */
+const t = '2026-12-13T10:00:00Z'
+
+/** A real API client row (what openapi.yaml serves, before the billing decoration). */
+function realClientRow(id: string): Record<string, unknown> {
+  return { id, name: `Real Co ${id}`, fee_percentage: '15.00', billing_config: {}, created_at: t, updated_at: t }
+}
+
+/** Every billing handler factory, wired exactly like browser.ts (passthrough last: the dashboard test compares its `rules_missing` total). */
 const handlers: HttpHandler[] = [
   ...createDashboardHandlers({ realFetch: fakeReal, db: testDb }),
   ...createSettingsHandlers({ realFetch: fakeReal, db: testDb }),
@@ -63,6 +72,7 @@ const handlers: HttpHandler[] = [
   ...createTemplatesHandlers({ realFetch: fakeReal, db: testDb }),
   ...createBillingRunsHandlers({ realFetch: fakeReal, db: testDb }),
   ...createInvoiceHandlers({ realFetch: fakeReal, db: testDb }),
+  ...createPassthroughHandlers({ realFetch: fakeReal, db: testDb }),
 ]
 
 /** Dispatches through msw's `handler.run()` (see helpers/mswFetch.ts for why not setupServer). */
@@ -250,19 +260,64 @@ describe('billing contract fakes', () => {
     expect((await get(`/invoices/${OMEGA}`)).notes).toBe('Promised a bank transfer.')
   })
 
+  // ------------------------------------------------------- reset guards
+  it('a reset cancels a pending send: the fresh invoice keeps its reset state', async () => {
+    await post(`/invoices/${GAMMA}/send`)   // delivery queued; the 1.5 s outcome is scheduled
+    resetDb()                                // "Reset mock data": a fresh seed, a new epoch
+    await vi.advanceTimersByTimeAsync(1500)
+    const after = await get(`/invoices/${GAMMA}`)
+    expect(after.status).toBe('ready_for_review')
+    expect(after.delivery.status).toBe('failed')  // the seed's state, not flipped to issued
+    expect(emitted().some(e => e.type === 'notification')).toBe(false) // no invoice_sent
+    expect(emitted().some(e => e.type === 'changed')).toBe(false)
+  })
+
+  it('run timers from before a reset do not touch the next run', async () => {
+    await post('/billing-runs')                        // t=0: the first replay (old epoch)
+    await vi.advanceTimersByTimeAsync(400)
+    resetDb()                                          // t=400: fresh seed, new epoch, RUN-2 gone
+    await post('/billing-runs')                        // t=400: the second replay, same literal id
+    await vi.advanceTimersByTimeAsync(400)             // t=800: the FIRST run's 800 ms timer fires
+    expect((await get('/billing-runs')).items[0].status).toBe('queued') // no early running
+    expect(testDb().scenarios[INV_R1]).toBeUndefined()
+    await vi.advanceTimersByTimeAsync(400)             // t=1200: the new run's own 800 ms
+    expect((await get('/billing-runs')).items[0].status).toBe('running')
+    await vi.advanceTimersByTimeAsync(800)             // t=2000: the FIRST run's 2 s timer fires
+    expect((await get('/billing-runs')).items[0].status).toBe('running') // no early completion
+    expect(testDb().scenarios[INV_R1]).toBeUndefined()
+    await vi.advanceTimersByTimeAsync(400)             // t=2400: the new run's own 2 s
+    expect((await get('/billing-runs')).items[0]).toMatchObject({ status: 'completed', counts: { created: 2 } })
+    expect((await get('/invoices')).total).toBe(8)     // R1/R2 added exactly once
+    expect(emitted().filter(e => e.type === 'notification')).toHaveLength(1) // one billing_run_completed
+    expect(emitted().filter(e => e.type === 'changed').map(e => (e.data as any).resource)).toEqual(['invoices', 'dashboard', 'billing_runs'])
+  })
+
   // ------------------------------------------------------- dashboard
   it('dashboard counts scenarios and copies the real import totals', async () => {
     real({
       '/imports': (u: URL) => u.searchParams.get('needs_action') === 'true'
         ? { items: [], total: 3 }
         : u.searchParams.get('status') === 'processing' ? { items: [], total: 2 } : { items: [], total: 0 },
-      '/clients': (u: URL) => u.searchParams.get('rules_missing') === 'true' ? { items: [], total: 4 } : { items: [], total: 99 },
+      // Like the REAL Go API: only q would be honoured — rules_missing is ignored here.
+      '/clients': (u: URL) => {
+        const all = ['r1', 'r2', 'r3'].map(realClientRow)
+        const limit = Math.min(Number(u.searchParams.get('limit') ?? '50'), 200)
+        const offset = Number(u.searchParams.get('offset') ?? '0')
+        return { items: all.slice(offset, offset + limit), total: all.length }
+      },
     })
+    // One real client configured through db.rules: both the dashboard and
+    // the clients filter must drop it from the unconfigured count.
+    testDb().rules['r1'] = { client_id: 'r1', configured: true, template_id: null, rules: [], updated_at: t } satisfies RuleSet
+
     const d = await get('/dashboard')
     expect(d.invoices).toMatchObject({ blocked: 2, ready_for_review: 2, issued_unpaid: 1, overdue: 1, send_failed: 1, unpaid_total: '42100.00', overdue_total: '9400.00' })
     expect(d.imports_needs_action).toBe(3)
     expect(d.imports_running).toBe(2)
-    expect(d.clients_rules_missing).toBe(5) // 4 real unconfigured + the fixture Acme
+    expect(d.clients_rules_missing).toBe(3) // r2 + r3 real unconfigured + the fixture Acme
+    const missing = await get('/clients?rules_missing=true&limit=50&offset=0')
+    expect(missing.total).toBe(3)
+    expect(d.clients_rules_missing).toBe(missing.total) // the dashboard equals the Clients page's number
     expect(d.last_billing_run).toMatchObject({ status: 'completed', trigger: 'import_commit' })
   })
 

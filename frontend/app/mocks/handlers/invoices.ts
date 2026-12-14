@@ -3,6 +3,7 @@ import type { HttpHandler } from 'msw'
 import { mockEmit, notificationEvent, changedEvent } from '../bridge'
 import { advance, saveDb } from '../db'
 import type { MockDeps } from '../db'
+import { currentEpoch } from '../epoch'
 import { fixtureInvoicePdf } from '../fixtures/invoicePdf'
 import { CH_D3, INV_D } from '../fixtures/invoices'
 import type { Invoice, InvoiceCharge } from '~/types'
@@ -58,17 +59,31 @@ interface FillValue {
 }
 
 export function createInvoiceHandlers(deps: MockDeps): HttpHandler[] {
+  /**
+   * Per-invoice send tokens: the delayed outcome only fires for the
+   * send that scheduled it. Together with the captured db epoch and the
+   * still-queued delivery check below, a "Reset mock data" mid-send can
+   * never flip the freshly re-seeded invoice: the stale timer's epoch is
+   * gone, its token was superseded (or its delivery is no longer
+   * queued), and it no-ops.
+   */
+  const sendTokens = new Map<string, number>()
+  let sendTokenSeq = 0
+
   /** Emits `changed {invoices, ids}` + `changed {dashboard}` — the fill/mark/patch announce set. */
   function emitInvoiceChanged(id: string, dashboard = true): void {
     mockEmit(changedEvent('invoices', [id]))
     if (dashboard) mockEmit(changedEvent('dashboard'))
   }
 
-  /** The delayed send transition: swap the outcome snapshot, then notify. Reads the scenario at fire time; a deleted scenario is a no-op. */
-  function finishSend(id: string): void {
+  /** The delayed send transition: swap the outcome snapshot, then notify. No-ops unless this exact send is still pending in the same db epoch. */
+  function finishSend(id: string, token: number, epoch: number): void {
+    if (currentEpoch() !== epoch) return // a reset since this send: the fresh scenario is not ours to touch
+    if (sendTokens.get(id) !== token) return // a different send superseded this one
     const db = deps.db()
     const scenario = db.scenarios[id]
-    if (!scenario) return
+    if (!scenario) return // deleted while queued
+    if (scenario.current.delivery.status !== 'queued') return // something already resolved this delivery
     const failed = scenario.sendOutcome === 'fail'
     const after = advance(db, id, failed ? 'afterSendFailed' : 'afterSend')
     if (!after) return
@@ -269,7 +284,12 @@ export function createInvoiceHandlers(deps: MockDeps): HttpHandler[] {
       saveDb(db)
       // The delivery job: 1.5 s later the pre-written outcome lands (the
       // ruling's plain setTimeout, so tests drive it with fake timers).
-      setTimeout(() => finishSend(id), 1500)
+      // The token + epoch pair identifies THIS send; a reset in between
+      // makes the timer no-op (see finishSend).
+      const token = ++sendTokenSeq
+      sendTokens.set(id, token)
+      const epoch = currentEpoch()
+      setTimeout(() => finishSend(id, token, epoch), 1500)
       return HttpResponse.json(next, { status: 202, headers: corsHeaders(request) })
     }),
 

@@ -93,6 +93,30 @@ describe('mock db', () => {
     expect(loadDb()).toEqual(defaultSeed())
   })
 
+  it('a persisted Task-6 blob (v1, empty scenarios) is ignored: the seed with its scenarios loads', () => {
+    // What a browser that ran Task 6 has in storage: the old version, an
+    // empty scenarios object that would pass isMockDb. The version bump
+    // must reject it, or every billing page starts empty until a manual
+    // reset.
+    localStorage.setItem('gyver.mock.db.v1', JSON.stringify({
+      v: 1,
+      db: {
+        scenarios: {},
+        clients: {},
+        rules: {},
+        templates: {},
+        runs: [],
+        notifications: [],
+        processedImports: [],
+        settings: { agency_name: 'Old agency', agency_email: 'old@agency.example', agency_address: null, agency_vat_number: null, logo_data_url: null, updated_at: null },
+      },
+    }))
+    const db = loadDb()
+    expect(Object.keys(db.scenarios)).toHaveLength(6)
+    expect(db.scenarios[INV_B]!.current).toMatchObject({ status: 'blocked', total: '0.00' })
+    expect(db.settings.agency_email).toBe('fatture@agency.example')
+  })
+
   it('loadDb falls back to the default seed on a structurally wrong payload', () => {
     localStorage.setItem('gyver.mock.db.v1', JSON.stringify({ v: 1, db: { scenarios: {} } }))
     expect(loadDb().settings.agency_email).toBe('fatture@agency.example')

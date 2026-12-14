@@ -5,6 +5,7 @@ import { fixtureRules } from './fixtures/rules'
 import { fixtureRun1 } from './fixtures/runs'
 import { fixtureSettings } from './fixtures/settings'
 import { fixtureTemplates } from './fixtures/templates'
+import { bumpEpoch } from './epoch'
 import { DB_VERSION, readPersisted, writePersisted } from './persist'
 
 /** Where an invoice goes after a user action — the only transitions the mocks know. */
@@ -118,6 +119,10 @@ export function testDb(): MockDb {
 
 /** Back to the seed, in memory and in storage — the "Reset mock data" action. */
 export function resetDb(): void {
+  // A new epoch: every delayed transition scheduled before this point
+  // (pending send outcomes, billing run timers) belongs to the old db
+  // and must no-op from here on.
+  bumpEpoch()
   liveDb = createDb(defaultSeed())
   saveDb(liveDb)
 }
