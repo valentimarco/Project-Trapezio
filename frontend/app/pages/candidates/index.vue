@@ -27,11 +27,48 @@ const confirm = useConfirm()
 const UButton = resolveComponent('UButton')
 const UDropdownMenu = resolveComponent('UDropdownMenu')
 
+const initialQ = typeof route.query.q === 'string' ? route.query.q : ''
+const initialPage = Math.max(1, Number.parseInt(String(route.query.page ?? ''), 10) || 1)
+
 const list = useEntityList<Candidate>(
   qk.candidates.all,
   params => unwrap(api.GET('/candidates', { params: { query: params as never } })),
+  undefined,
+  { q: initialQ, page: initialPage },
 )
-const { q, page, items, total, isLoading } = list
+const { q, debouncedQ, page, items, total, isLoading } = list
+
+// The URL follows the applied search (not the key being typed) and the page.
+watch([debouncedQ, page], ([nextQ, nextPage]) => {
+  const routeQ = typeof route.query.q === 'string' ? route.query.q : ''
+  const routePage = Math.max(1, Number.parseInt(String(route.query.page ?? ''), 10) || 1)
+  if (routeQ === nextQ && routePage === nextPage) return
+  void router.replace({
+    query: {
+      ...route.query,
+      q: nextQ || undefined,
+      page: nextPage > 1 ? String(nextPage) : undefined,
+    },
+  })
+})
+
+// Back/forward or a shared link: apply q and the page together, so the first
+// request is filtered and the debounce cannot reset the page.
+watch(() => [route.query.q, route.query.page], () => {
+  const nextQ = typeof route.query.q === 'string' ? route.query.q : ''
+  const nextPage = Math.max(1, Number.parseInt(String(route.query.page ?? ''), 10) || 1)
+  if (debouncedQ.value === nextQ && page.value === nextPage) return
+  list.setSearch(nextQ, { immediate: true, page: nextPage })
+})
+
+const filtering = computed(() => q.value.trim() !== '')
+
+function clearFilters(): void {
+  list.setSearch('', { immediate: true, page: 1 })
+  void router.replace({
+    query: { ...route.query, q: undefined, page: undefined },
+  })
+}
 
 const editId = computed(() => {
   const value = route.query.edit
@@ -170,10 +207,20 @@ const columns: TableColumn<Candidate>[] = [
         @select="(_event, row) => openEdit(row.original)"
       />
       <UEmpty
+        v-else-if="filtering"
+        icon="i-lucide-search"
+        title="No candidates match your search"
+        description="Try a different name or clear the search."
+      >
+        <template #actions>
+          <UButton color="neutral" variant="outline" label="Clear filters" @click="clearFilters" />
+        </template>
+      </UEmpty>
+      <UEmpty
         v-else
         icon="i-lucide-users"
         title="No candidates yet"
-        description="Candidates are created by imports."
+        description="They are created by imports."
         :actions="[{ label: 'Open imports', to: '/imports', color: 'neutral', variant: 'outline' }]"
       />
 

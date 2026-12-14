@@ -1,5 +1,6 @@
 import { computed, getCurrentScope, onScopeDispose, ref, watch, type Ref } from 'vue'
 import { useQuery, type EntryKey } from '@pinia/colada'
+import { clampPage } from '~/utils/pagination'
 
 /**
  * The shared state of an entity list page (clients, candidates): one search
@@ -31,6 +32,19 @@ export interface EntityListState {
   extra?: Record<string, unknown>
 }
 
+/** The view a deep link or a back/forward step starts from: applied at construction, never debounced. */
+export interface EntityListInitial {
+  q?: string
+  page?: number
+}
+
+export interface SetSearchOptions {
+  /** Also update the query term immediately (route-driven changes), with no debounce. */
+  immediate?: boolean
+  /** A page to set together with the term; omitted keeps the current page. */
+  page?: number
+}
+
 /**
  * The fetcher arguments for a list state. Pure, so the paging contract is
  * testable without a query cache: an empty or blank search is omitted, and
@@ -49,11 +63,15 @@ export function listParams(state: EntityListState): EntityListQuery {
 
 export interface EntityList<T> {
   q: Ref<string>
+  /** The term the current query uses (what the URL should carry). */
+  debouncedQ: Ref<string>
   page: Ref<number>
   pageSize: number
   items: Ref<T[]>
   total: Ref<number>
   isLoading: Ref<boolean>
+  /** Route-driven search/page changes: no debounce unless asked, and no page reset. */
+  setSearch: (q: string, opts?: SetSearchOptions) => void
   refetch: () => void
 }
 
@@ -61,10 +79,12 @@ export function useEntityList<T>(
   key: unknown[],
   fetcher: (q: EntityListQuery) => Promise<{ items: T[]; total: number }>,
   extra?: Ref<Record<string, unknown>>,
+  initial?: EntityListInitial,
 ): EntityList<T> {
-  const q = ref('')
-  const debouncedQ = ref('')
-  const page = ref(1)
+  const initialQ = initial?.q ?? ''
+  const q = ref(initialQ)
+  const debouncedQ = ref(initialQ)
+  const page = ref(Math.max(1, initial?.page ?? 1))
   const pageSize = ENTITY_PAGE_SIZE
 
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -83,6 +103,19 @@ export function useEntityList<T>(
       page.value = 1
     }, 300)
   })
+
+  /**
+   * Route/back-forward changes arrive whole: set the typed and queried term
+   * together (so the first request already carries it) and optionally the
+   * page, without the debounce's page reset. A pending keystroke debounce is
+   * discarded; the scheduled watch sees the same term and does nothing.
+   */
+  function setSearch(value: string, opts: SetSearchOptions = {}): void {
+    clearTimer()
+    q.value = value
+    if (opts.page !== undefined) page.value = Math.max(1, opts.page)
+    if (opts.immediate) debouncedQ.value = value
+  }
 
   // A page filter is part of the view, not of the page number: changing it
   // must not leave the user on an offset that no longer has rows.
@@ -107,15 +140,26 @@ export function useEntityList<T>(
   const items = computed(() => data.value?.items ?? [])
   const total = computed(() => data.value?.total ?? 0)
 
+  // A delete or a filter can leave the current page past the end. Clamp only
+  // once a response exists: `undefined` while a different key loads must not
+  // send the user back to page 1.
+  watch(() => data.value?.total, (value) => {
+    if (typeof value !== 'number') return
+    const next = clampPage(page.value, value, pageSize)
+    if (next !== page.value) page.value = next
+  })
+
   if (getCurrentScope()) onScopeDispose(clearTimer)
 
   return {
     q,
+    debouncedQ,
     page,
     pageSize,
     items,
     total,
     isLoading,
+    setSearch,
     refetch: () => { void refetch() },
   }
 }

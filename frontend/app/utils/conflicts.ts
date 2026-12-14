@@ -197,18 +197,6 @@ export async function fetchAllConflicts(
 }
 
 /**
- * The page a list may keep: page 1 for an empty list, the last page when the
- * current one fell past the end (a decision or a bulk run can remove
- * conflicts), 1 below the range.
- */
-export function clampPage(page: number, total: number, pageSize: number): number {
-  if (total <= 0) return 1
-  const last = Math.max(1, Math.ceil(total / pageSize))
-  if (page < 1) return 1
-  return Math.min(page, last)
-}
-
-/**
  * Sends decisions in sequential chunks of `size` (the API's bulk limit is
  * 500). It stops at the first failing chunk, never throws and reports how
  * many items the successful chunks carried, so a partial bulk can say what

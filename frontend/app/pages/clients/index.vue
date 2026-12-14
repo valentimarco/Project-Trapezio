@@ -44,20 +44,19 @@ const rulesMissing = computed<boolean>({
 
 const extra = computed<Record<string, unknown>>(() => (rulesMissing.value ? { rules_missing: true } : {}))
 
+const initialQ = typeof route.query.q === 'string' ? route.query.q : ''
+const initialPage = Math.max(1, Number.parseInt(String(route.query.page ?? ''), 10) || 1)
+
 const list = useEntityList<Client>(
   qk.clients.all,
   params => unwrap(billing.GET('/clients', { params: { query: params as never } })),
   extra,
+  { q: initialQ, page: initialPage },
 )
-const { q, page, items, total, isLoading } = list
+const { q, debouncedQ, page, items, total, isLoading } = list
 
-// The route seeds the first view; later edits write back to it.
-const initialQ = typeof route.query.q === 'string' ? route.query.q : ''
-if (initialQ) q.value = initialQ
-const initialPage = Math.max(1, Number.parseInt(String(route.query.page ?? ''), 10) || 1)
-if (initialPage > 1) page.value = initialPage
-
-watch([q, page], ([nextQ, nextPage]) => {
+// The URL follows the applied search (not the key being typed) and the page.
+watch([debouncedQ, page], ([nextQ, nextPage]) => {
   const routeQ = typeof route.query.q === 'string' ? route.query.q : ''
   const routePage = Math.max(1, Number.parseInt(String(route.query.page ?? ''), 10) || 1)
   if (routeQ === nextQ && routePage === nextPage) return
@@ -70,13 +69,23 @@ watch([q, page], ([nextQ, nextPage]) => {
   })
 })
 
-// Back/forward or a link into the same page: the route wins.
+// Back/forward or a shared link: the route is applied whole, so the first
+// request already carries both q and the page and no page reset happens.
 watch(() => [route.query.q, route.query.page], () => {
   const nextQ = typeof route.query.q === 'string' ? route.query.q : ''
   const nextPage = Math.max(1, Number.parseInt(String(route.query.page ?? ''), 10) || 1)
-  if (q.value !== nextQ) q.value = nextQ
-  if (page.value !== nextPage) page.value = nextPage
+  if (debouncedQ.value === nextQ && page.value === nextPage) return
+  list.setSearch(nextQ, { immediate: true, page: nextPage })
 })
+
+const filtering = computed(() => q.value.trim() !== '' || rulesMissing.value)
+
+function clearFilters(): void {
+  list.setSearch('', { immediate: true, page: 1 })
+  void router.replace({
+    query: { ...route.query, q: undefined, rules_missing: undefined, page: undefined },
+  })
+}
 
 /**
  * Templates name the "Template" column. The real backend does not serve
@@ -223,10 +232,20 @@ const columns: TableColumn<Client>[] = [
         :loading="isLoading && items.length === 0"
       />
       <UEmpty
+        v-else-if="filtering"
+        icon="i-lucide-search"
+        title="No clients match your search/filter"
+        description="Try a different name or clear the filters."
+      >
+        <template #actions>
+          <UButton color="neutral" variant="outline" label="Clear filters" @click="clearFilters" />
+        </template>
+      </UEmpty>
+      <UEmpty
         v-else
         icon="i-lucide-building-2"
         title="No clients yet"
-        description="Clients are created by imports."
+        description="They are created by imports."
         :actions="[{ label: 'Open imports', to: '/imports', color: 'neutral', variant: 'outline' }]"
       />
       <div v-if="total > PAGE_SIZE" class="flex justify-center">

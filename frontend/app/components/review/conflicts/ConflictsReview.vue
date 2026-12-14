@@ -21,7 +21,6 @@ import { forgetRowLookup } from '~/composables/useRowLookup'
 import { ApiError } from '~/utils/apiError'
 import {
   bulkDecisions,
-  clampPage,
   commitBlocked,
   fetchAllConflicts,
   groupByField,
@@ -31,6 +30,7 @@ import {
   type FieldGroup,
 } from '~/utils/conflicts'
 import { createPendingTracker } from '~/utils/matches'
+import { clampPage } from '~/utils/pagination'
 import { qk } from '~/utils/queryKeys'
 
 /**

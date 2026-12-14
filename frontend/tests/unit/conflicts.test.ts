@@ -2,7 +2,6 @@ import { describe, expect, it, vi } from 'vitest'
 import type { ConflictWithOwner, Row } from '../../app/types'
 import {
   bulkDecisions,
-  clampPage,
   commitBlocked,
   conflictLabel,
   displayValue,
@@ -12,6 +11,7 @@ import {
   parseRowPairs,
   sendInChunks,
 } from '../../app/utils/conflicts'
+import { clampPage } from '../../app/utils/pagination'
 
 /**
  * Review 3's pure helpers: the labels of a conflict (owner, match, record,
