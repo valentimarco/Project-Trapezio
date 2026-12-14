@@ -1,0 +1,216 @@
+import type { Match, MatchDecisionInput, MatchEntity, MatchSuggestion } from '~/types'
+import { normalizeDecimalInput } from '~/utils/format'
+
+/**
+ * Review 2's pure model helpers: what one decision sends to
+ * `PUT /imports/{id}/matches`, the create attribute form's fields and their
+ * normalization, the missing-required check, the suggestion labels and the
+ * row PATCH body.
+ *
+ * Percent stays a string: `normalizeAttribute` reuses `normalizeDecimalInput`
+ * and compares the normalized text for the 0–100 range, so no value is ever
+ * turned into a float here.
+ */
+
+/** One decision the user makes on a match (the three API actions). */
+export type MatchChoice =
+  | { kind: 'link'; matchedId: string }
+  | { kind: 'create'; attributes?: Record<string, unknown> }
+  | { kind: 'merge'; mergedInto: string }
+
+/**
+ * The single `MatchDecisionInput` for a choice. A create never carries
+ * `matched_id`; `confirmLeaveCreated` is only set when re-deciding a create
+ * whose entity a resumed commit already made (the server asks for it).
+ */
+export function decisionInput(m: Match, c: MatchChoice, confirmLeaveCreated?: boolean): MatchDecisionInput {
+  const base = { match_id: m.id }
+  const input: MatchDecisionInput =
+    c.kind === 'link'
+      ? { ...base, decision: 'link', matched_id: c.matchedId }
+      : c.kind === 'create'
+        ? {
+            ...base,
+            decision: 'create',
+            ...(c.attributes ? { attributes: c.attributes } : {}),
+          }
+        : { ...base, decision: 'merge', merged_into: c.mergedInto }
+  if (confirmLeaveCreated) input.confirm_leave_created = true
+  return input
+}
+
+/** The attributes a create cannot omit (the server's own validation wins). */
+export function requiredCreateAttributes(entity: MatchEntity): string[] {
+  switch (entity) {
+    case 'client':
+      return ['fee_percentage']
+    case 'candidate':
+      return ['first_name', 'last_name']
+    case 'account_manager':
+      return []
+  }
+}
+
+type AttributeInput = 'text' | 'percent' | 'date' | 'email' | 'tags' | 'switch'
+
+interface AttributeField {
+  key: string
+  label: string
+  input: AttributeInput
+  required: boolean
+}
+
+/** The create form's fields for an entity, in display order. */
+export function createAttributeFields(entity: MatchEntity): {
+  key: string
+  label: string
+  input: AttributeInput
+  required: boolean
+}[] {
+  const fields: AttributeField[] = (() => {
+    switch (entity) {
+      case 'client':
+        return [
+          { key: 'name', label: 'Name', input: 'text', required: false },
+          { key: 'fee_percentage', label: 'Fee %', input: 'percent', required: true },
+          { key: 'courtesy_emails', label: 'Courtesy emails', input: 'tags', required: false },
+          { key: 'requires_po', label: 'Requires PO', input: 'switch', required: false },
+        ]
+      case 'candidate':
+        return [
+          { key: 'first_name', label: 'First name', input: 'text', required: true },
+          { key: 'last_name', label: 'Last name', input: 'text', required: true },
+          { key: 'birth_date', label: 'Birth date', input: 'date', required: false },
+          { key: 'nationality', label: 'Nationality', input: 'text', required: false },
+          { key: 'role', label: 'Role', input: 'text', required: false },
+        ]
+      case 'account_manager':
+        return [
+          { key: 'name', label: 'Name', input: 'text', required: false },
+          { key: 'email', label: 'Email', input: 'email', required: false },
+        ]
+    }
+  })()
+  return fields
+}
+
+function isBlank(value: unknown): boolean {
+  if (value === undefined || value === null) return true
+  if (typeof value === 'string') return value.trim() === ''
+  if (Array.isArray(value)) return value.length === 0
+  return false
+}
+
+/** The required attribute keys that are absent or blank in `attributes`. */
+export function missingRequired(entity: MatchEntity, attributes: Record<string, unknown>): string[] {
+  return requiredCreateAttributes(entity).filter(key => isBlank(attributes[key]))
+}
+
+/**
+ * Normalizes one attribute field's raw input.
+ *
+ * - percent: `normalizeDecimalInput`, 0–100 inclusive (string comparison);
+ * - date: strict `YYYY-MM-DD` and a real calendar day;
+ * - email: basic `local@domain.tld` shape;
+ * - tags: trimmed non-empty strings, input order and letter case kept;
+ * - switch: a boolean (`"true"` / `"false"` accepted);
+ * - text: trimmed.
+ *
+ * An empty optional value is left out (`value: undefined`); an empty
+ * required one is an error.
+ */
+export function normalizeAttribute(
+  field: { key: string; label: string; input: AttributeInput; required: boolean },
+  raw: unknown,
+): { value?: unknown; error?: string } {
+  const blank = isBlank(raw)
+  if (blank) {
+    return field.required ? { error: 'Required' } : { value: undefined }
+  }
+
+  switch (field.input) {
+    case 'percent': {
+      const text = typeof raw === 'string' ? raw : String(raw)
+      const normalized = normalizeDecimalInput(text)
+      if (normalized === null) return { error: 'Enter a percentage' }
+      if (!percentInRange(normalized)) return { error: 'Must be between 0 and 100' }
+      return { value: normalized }
+    }
+    case 'date': {
+      const text = typeof raw === 'string' ? raw.trim() : ''
+      return isIsoDate(text) ? { value: text } : { error: 'Use YYYY-MM-DD' }
+    }
+    case 'email': {
+      const text = typeof raw === 'string' ? raw.trim() : ''
+      return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(text) ? { value: text } : { error: 'Enter a valid email' }
+    }
+    case 'tags': {
+      const items = Array.isArray(raw)
+        ? raw.map(item => String(item))
+        : String(raw).split(/[,;\n]/)
+      const tags = items.map(item => item.trim()).filter(item => item !== '')
+      return tags.length ? { value: tags } : { value: undefined }
+    }
+    case 'switch': {
+      if (typeof raw === 'boolean') return { value: raw }
+      const text = String(raw).trim().toLowerCase()
+      if (text === 'true') return { value: true }
+      if (text === 'false') return { value: false }
+      return { value: Boolean(raw) }
+    }
+    case 'text': {
+      const text = String(raw).trim()
+      return text === ''
+        ? field.required ? { error: 'Required' } : { value: undefined }
+        : { value: text }
+    }
+  }
+}
+
+/** `"15.50"` → true; a normalized decimal string is compared as text. */
+function percentInRange(normalized: string): boolean {
+  if (normalized.startsWith('-')) return false
+  const [int = '', dec = ''] = normalized.split('.')
+  if (int.length < 3) return true
+  if (int.length > 3) return false
+  if (int < '100') return true
+  return int === '100' && dec === '00'
+}
+
+function isIsoDate(text: string): boolean {
+  if (!/^(\d{4})-(\d{2})-(\d{2})$/.test(text)) return false
+  const date = new Date(`${text}T00:00:00Z`)
+  return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === text
+}
+
+/**
+ * A suggestion's radio label: its name, the integer percent
+ * (`Math.floor(score * 100)`) and whether it is an existing entity or
+ * another match of this file. In-file names come from the match lookup, so
+ * a suggestion without a server name still gets the match's display name.
+ */
+export function suggestionLabel(s: MatchSuggestion, matchName: (id: string) => string | undefined): string {
+  const name = s.id === null && s.in_file_match_id
+    ? matchName(s.in_file_match_id) ?? s.name
+    : s.name
+  const where = s.id === null ? 'in this file' : 'existing'
+  return `${name} · ${Math.floor(s.score * 100)}% · ${where}`
+}
+
+/**
+ * The PATCH body for one row: blank keys are dropped (an untouched issue
+ * input is not a value), and `skip` is only present when it is asked for.
+ */
+export function rowPatch(values: Record<string, string>, skip = false): {
+  values?: Record<string, string>
+  skip?: boolean
+} {
+  const patch: { values?: Record<string, string>; skip?: boolean } = {}
+  const kept: Record<string, string> = {}
+  for (const [key, value] of Object.entries(values)) {
+    if (typeof value === 'string' && value.trim() !== '') kept[key] = value
+  }
+  if (Object.keys(kept).length) patch.values = kept
+  if (skip) patch.skip = true
+  return patch
+}

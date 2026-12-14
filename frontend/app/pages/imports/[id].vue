@@ -152,6 +152,7 @@ const { cancel, remove } = useImportActions(importId, () => job.value?.file_name
             :import-id="importId"
             :file-name="job.file_name"
           />
+          <MatchesReview v-else-if="review === 'matches'" :import-id="importId" />
           <ReviewPlaceholder v-else :kind="review" />
         </template>
       </div>
