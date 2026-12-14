@@ -1,4 +1,5 @@
 import type { Match, MatchDecisionInput, MatchEntity, MatchSuggestion } from '~/types'
+import { isValidEmail } from './email'
 import { normalizeDecimalInput } from '~/utils/format'
 
 /**
@@ -92,13 +93,6 @@ export function createAttributeFields(entity: MatchEntity): {
     }
   })()
   return fields
-}
-
-const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
-
-/** Basic `local@domain.tld` shape — the one email check shared by forms. */
-export function isValidEmail(text: string): boolean {
-  return EMAIL_PATTERN.test(text)
 }
 
 function isBlank(value: unknown): boolean {

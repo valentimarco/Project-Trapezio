@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import type { Rule, RuleType, RuleTypeInfo } from '~/types'
+import { isValidEmail } from '~/utils/email'
 import { typeLabel } from '~/utils/rules'
 
 type RulePhase = RuleTypeInfo['phase']
@@ -52,8 +53,6 @@ const DAY_ITEMS = [
   { label: '31', value: 31 },
 ]
 
-const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
-
 const title = computed(() => typeLabel(props.rule.type))
 
 const phaseLabel = computed(() => PHASE_LABELS[props.info?.phase ?? FALLBACK_PHASE[props.rule.type]])
@@ -97,7 +96,7 @@ function setEmails(value: unknown): void {
   const valid: string[] = []
   let invalid = false
   for (const email of incoming) {
-    if (email !== '' && EMAIL_PATTERN.test(email)) valid.push(email)
+    if (email !== '' && isValidEmail(email)) valid.push(email)
     else invalid = true
   }
   emailError.value = invalid ? 'Enter a valid email' : ''

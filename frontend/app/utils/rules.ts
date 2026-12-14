@@ -1,4 +1,5 @@
 import type { Rule, RuleSetInput, RuleType, RuleTypeInfo } from '~/types'
+import { isValidEmail } from './email'
 
 /**
  * The client rule builder's pure model helpers: block defaults, palette
@@ -11,7 +12,6 @@ import type { Rule, RuleSetInput, RuleType, RuleTypeInfo } from '~/types'
  * back as a sentence.
  */
 
-const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 const KEY_PATTERN = /^[a-z][a-z0-9_]{0,39}$/
 
 const TYPE_LABELS: Record<RuleType, string> = {
@@ -176,7 +176,7 @@ export function validateRules(rules: Rule[]): Record<number, Record<string, stri
       case 'courtesy_copies': {
         if (!Array.isArray(rule.emails) || rule.emails.length === 0) {
           fail('emails', 'At least one email is required')
-        } else if (!rule.emails.every(email => typeof email === 'string' && EMAIL_PATTERN.test(email.trim()))) {
+        } else if (!rule.emails.every(email => typeof email === 'string' && isValidEmail(email.trim()))) {
           fail('emails', 'Enter a valid email')
         }
         break

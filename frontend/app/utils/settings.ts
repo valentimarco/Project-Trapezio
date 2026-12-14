@@ -1,5 +1,5 @@
 import type { Settings, SettingsInput } from '~/types'
-import { isValidEmail } from './matches'
+import { isValidEmail } from './email'
 
 /**
  * Settings' pure helpers (design, "Settings"): the local-authority form,
