@@ -54,7 +54,7 @@ const {
   data: templatesData,
   isPending: templatesPending,
 } = useQuery<{ items: InvoiceTemplate[]; total: number }>({
-  key: ['invoice-templates', 'options'],
+  key: [...qk.templates.all, 'options'],
   staleTime: LONG_STALE,
   query: () => unwrap(billing.GET('/invoice-templates', { params: { query: { limit: 200 } } })),
 })

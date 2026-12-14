@@ -49,10 +49,12 @@ export const qk = {
   /** `GET /billing-runs`. */
   runs: { all: ['billing-runs'] },
   templates: {
-    /** `GET /invoice-templates`. */
-    all: ['templates'],
+    /** `GET /invoice-templates` — the list, and the prefix of every template query (incl. `['invoice-templates', 'options']`). */
+    all: ['invoice-templates'],
     /** `GET/PUT /invoice-templates/{id}`. */
-    one: (id: string) => ['templates', id],
+    one: (id: string) => ['invoice-templates', id],
+    /** `GET /invoice-templates/catalog`. */
+    catalog: ['invoice-templates', 'catalog'],
   },
   /** `GET/PUT /settings`. */
   settings: ['settings'],
