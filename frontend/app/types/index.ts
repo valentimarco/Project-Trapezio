@@ -53,5 +53,6 @@ export type Delivery = BillingSchemas['Delivery']
 export type RuleSetInput = BillingSchemas['RuleSetInput']
 export type ChangedEvent = BillingSchemas['ChangedEvent']
 export type InUseDetail = BillingSchemas['InUseDetail']
+export type ClientsCreatedPayload = BillingSchemas['ClientsCreatedPayload']
 export type PlacementWithNames = BillingSchemas['PlacementWithNames']
 export type ConflictWithOwner = Conflict & { owner?: BillingSchemas['ConflictOwner'] }

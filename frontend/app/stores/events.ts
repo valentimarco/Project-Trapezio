@@ -1,7 +1,7 @@
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
-import type { ChangedEvent, ProgressEvent, StageEvent } from '~/types'
-import { routeEvent, type EventAction, type GyverEvent, type WireNotification } from '../utils/eventRouting'
+import type { ClientsCreatedPayload, StageEvent } from '~/types'
+import { routeEvent, parseFrame, type EventAction, type FrameKind, type GyverEvent, type WireNotification } from '../utils/eventRouting'
 
 /**
  * The one global SSE connection and the event bookkeeping around it
@@ -21,6 +21,12 @@ import { routeEvent, type EventAction, type GyverEvent, type WireNotification } 
 
 /** Shown as the sidebar connection badge. */
 export type ConnectionState = 'connecting' | 'live' | 'reconnecting'
+
+/** What the flow page's "new clients need billing rules" alert reads. */
+export interface ClientsCreatedInfo {
+  client_ids: string[]
+  count: number
+}
 
 const LS_KEY = 'gyver.lastEventId'
 /** Stage events kept per import (the stepper's history). */
@@ -73,6 +79,8 @@ export const useEventsStore = defineStore('events', () => {
   const lastSeenId = ref<string | null>(readLastSeenId())
   /** import_job_id → its stage events, oldest first (internal, reactive). */
   const stageEventsByImport = ref<Record<string, StageEvent[]>>({})
+  /** import_job_id → the latest `clients_created` payload (internal, reactive). */
+  const clientsCreatedByImport = ref<Record<string, ClientsCreatedInfo>>({})
 
   const eventListeners = new Set<(e: GyverEvent, replay: boolean) => void>()
   const actionListeners = new Set<(actions: EventAction[], e: GyverEvent, replay: boolean) => void>()
@@ -93,6 +101,11 @@ export const useEventsStore = defineStore('events', () => {
     return stageEventsByImport.value[importId] ?? []
   }
 
+  /** The latest `clients_created` notification for one import, replays included. */
+  function clientsCreated(importId: string): ClientsCreatedInfo | undefined {
+    return clientsCreatedByImport.value[importId]
+  }
+
   // Recorded for every `gyver_stage`, replayed or not: a replay is exactly
   // how a freshly opened import flow gets its full stage history back.
   function recordStageEvent(n: WireNotification) {
@@ -103,6 +116,16 @@ export const useEventsStore = defineStore('events', () => {
     list.push(n.payload as unknown as StageEvent)
     if (list.length > MAX_STAGE_EVENTS) list.splice(0, list.length - MAX_STAGE_EVENTS)
     stageEventsByImport.value[p.import_job_id] = list
+  }
+
+  // The newest `clients_created` wins; a replay fills it like a live frame,
+  // because a freshly opened flow only has its own replayed history.
+  function recordClientsCreated(n: WireNotification) {
+    if (!isRecord(n.payload)) return
+    const p = n.payload as Partial<ClientsCreatedPayload>
+    if (typeof p.import_job_id !== 'string' || !Array.isArray(p.client_ids) || typeof p.count !== 'number') return
+    if (!p.client_ids.every(id => typeof id === 'string')) return
+    clientsCreatedByImport.value[p.import_job_id] = { client_ids: p.client_ids, count: p.count }
   }
 
   /**
@@ -122,6 +145,7 @@ export const useEventsStore = defineStore('events', () => {
         persistLastSeenId(e.id)
       }
       if (e.data.kind === 'gyver_stage') recordStageEvent(e.data)
+      if (e.data.kind === 'clients_created') recordClientsCreated(e.data)
     }
 
     const actions = replay ? routeEvent(e).filter(a => !('toast' in a)) : routeEvent(e)
@@ -142,42 +166,13 @@ export const useEventsStore = defineStore('events', () => {
     return () => { actionListeners.delete(fn) }
   }
 
-  function handleFrame(kind: 'notification' | 'progress' | 'changed', ev: MessageEvent) {
-    let data: unknown
-    try {
-      data = JSON.parse(typeof ev.data === 'string' ? ev.data : '')
-    } catch {
-      warnBadFrame('data is not JSON')
+  function handleFrame(kind: FrameKind, ev: { data: unknown; lastEventId?: string }) {
+    const event = parseFrame(kind, ev)
+    if (!event) {
+      warnBadFrame(`${kind} frame is malformed`)
       return
     }
-    if (!isRecord(data)) {
-      warnBadFrame('data is not an object')
-      return
-    }
-
-    if (kind === 'notification') {
-      // The stream sets the SSE id to the notification's id; accept either.
-      const id = typeof data.id === 'string' && data.id ? data.id : (typeof ev.lastEventId === 'string' ? ev.lastEventId : '')
-      if (!id || typeof data.kind !== 'string') {
-        warnBadFrame('notification without id or kind')
-        return
-      }
-      ingest({ type: 'notification', id, data: data as WireNotification })
-      return
-    }
-    if (kind === 'progress') {
-      if (typeof data.import_job_id !== 'string' || !isRecord(data.counters)) {
-        warnBadFrame('progress without import_job_id/counters')
-        return
-      }
-      ingest({ type: 'progress', data: data as ProgressEvent })
-      return
-    }
-    if (typeof data.resource !== 'string') {
-      warnBadFrame('changed without resource')
-      return
-    }
-    ingest({ type: 'changed', data: data as ChangedEvent })
+    ingest(event)
   }
 
   /**
@@ -229,6 +224,7 @@ export const useEventsStore = defineStore('events', () => {
     connection,
     lastSeenId,
     stageEvents,
+    clientsCreated,
     connect,
     ingest,
     onEvent,

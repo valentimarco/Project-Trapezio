@@ -24,6 +24,44 @@ export type GyverEvent =
   | { type: 'progress'; data: ProgressEvent }
   | { type: 'changed'; data: ChangedEvent }
 
+/** The SSE event names the stream carries. */
+export type FrameKind = GyverEvent['type']
+
+/** One `MessageEvent`-shaped frame: the served `data` line and its optional SSE id. */
+export interface SseFrame {
+  data: unknown
+  lastEventId?: string
+}
+
+/**
+ * Parses one SSE frame into a `GyverEvent`, or null when the frame is
+ * malformed. Shared by the global `/events` stream and the per-import
+ * `/events/jobs/{id}` stream, so both accept exactly the same frames and
+ * neither throws on bad JSON.
+ */
+export function parseFrame(kind: FrameKind, frame: SseFrame): GyverEvent | null {
+  let data: unknown
+  try {
+    data = JSON.parse(typeof frame.data === 'string' ? frame.data : '')
+  } catch {
+    return null
+  }
+  if (!isRecord(data)) return null
+
+  if (kind === 'notification') {
+    // The stream sets the SSE id to the notification's id; accept either.
+    const id = typeof data.id === 'string' && data.id ? data.id : (typeof frame.lastEventId === 'string' ? frame.lastEventId : '')
+    if (!id || typeof data.kind !== 'string') return null
+    return { type: 'notification', id, data: data as WireNotification }
+  }
+  if (kind === 'progress') {
+    if (typeof data.import_job_id !== 'string' || !isRecord(data.counters)) return null
+    return { type: 'progress', data: data as ProgressEvent }
+  }
+  if (typeof data.resource !== 'string') return null
+  return { type: 'changed', data: data as ChangedEvent }
+}
+
 /** What routing one event does to the app. */
 export type EventAction =
   | { invalidate: unknown[] }
