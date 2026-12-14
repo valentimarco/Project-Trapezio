@@ -5,8 +5,10 @@ import type { Match, MatchEntity } from '~/types'
 import { useActionError } from '~/composables/useActionError'
 import { useMatchDecisions } from '~/composables/useMatchDecisions'
 import { ApiError } from '~/utils/apiError'
-import { clearImportMatchDrafts } from '~/utils/matchDraft'
+import { pickDemoChoice } from '~/utils/demoAcceptAll' // TODO(demo): remove
+import { clearImportMatchDrafts, clearMatchDraft } from '~/utils/matchDraft'
 import {
+  decisionInput,
   normalizeMatchStage,
   pendingFirst,
   type MatchChoice,
@@ -236,6 +238,62 @@ onUnmounted(() => {
   if (diffStarted) clearImportMatchDrafts(props.importId)
 })
 
+// -- TODO(demo): DELETE this block, the button below, utils/demoAcceptAll.ts
+// and its test. One random decision per pending match of the page, sent as a
+// single PUT.
+const acceptAllPending = ref(false)
+
+async function demoEntityIds(target: MatchEntity): Promise<string[]> {
+  if (target === 'client') {
+    const page = await unwrap(api.GET('/clients', { params: { query: { limit: 20 } } }))
+    return page.items.map(item => item.id)
+  }
+  if (target === 'candidate') {
+    const page = await unwrap(api.GET('/candidates', { params: { query: { limit: 20 } } }))
+    return page.items.map(item => item.id)
+  }
+  const page = await unwrap(api.GET('/account-managers', { params: { query: { limit: 20 } } }))
+  return page.items.map(item => item.id)
+}
+
+async function acceptAllDemo(): Promise<void> {
+  if (acceptAllPending.value) return
+  const targets = matches.value.filter(match => match.decision === 'pending')
+  if (!targets.length) return
+
+  acceptAllPending.value = true
+  try {
+    const needsEntities = targets.some(match => !match.suggestions.length)
+    const entityIds = needsEntities ? await demoEntityIds(entity.value as MatchEntity) : []
+
+    const decisions = targets.flatMap((match) => {
+      const choice = pickDemoChoice(match, entityIds)
+      return choice ? [{ match, input: decisionInput(match, choice) }] : []
+    })
+    if (!decisions.length) {
+      toast.add({ title: 'Nothing to pick from for these matches', color: 'warning' })
+      return
+    }
+
+    await unwrap(api.PUT('/imports/{id}/matches', {
+      params: { path: { id: props.importId } },
+      body: { decisions: decisions.map(item => item.input) },
+    }))
+    for (const { match } of decisions) clearMatchDraft(props.importId, match.id)
+    toast.add({ title: `Accepted ${decisions.length} of ${targets.length} matches`, color: 'success' })
+    queryCache.invalidateQueries({ key: qk.imports.matches(props.importId) as EntryKey })
+    queryCache.invalidateQueries({ key: qk.imports.one(props.importId) as EntryKey })
+  } catch (e) {
+    if (e instanceof ApiError && e.status === 422) {
+      toast.add({ title: 'Some decisions were rejected', description: e.ui.list.join(' · ') || e.ui.message, color: 'error' })
+    } else {
+      onActionError(e)
+    }
+  } finally {
+    acceptAllPending.value = false
+  }
+}
+
 // -- The diff ------------------------------------------------------------
 const diffPending = ref(false)
 const diffErrors = ref<string[]>([])
@@ -322,6 +380,16 @@ async function startDiff(): Promise<void> {
             variant="outline"
             label="Back to missing items"
             @click="setStage('missing')"
+          />
+          <!-- TODO(demo): remove this button with acceptAllDemo -->
+          <UButton
+            color="warning"
+            variant="soft"
+            icon="i-lucide-shuffle"
+            label="Accept all (demo)"
+            :loading="acceptAllPending"
+            :disabled="!matches.some(match => match.decision === 'pending')"
+            @click="acceptAllDemo()"
           />
           <UButton
             label="Start diff"
