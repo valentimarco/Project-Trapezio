@@ -42,6 +42,7 @@ const events = useEventsStore()
 
       <template #footer="{ collapsed }">
         <ConnectionBadge v-if="!collapsed" :state="events.connection" />
+        <MockBadge v-if="!collapsed" />
         <UColorModeButton />
       </template>
     </UDashboardSidebar>

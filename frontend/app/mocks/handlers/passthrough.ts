@@ -1,0 +1,413 @@
+import { HttpResponse, http } from 'msw'
+import type { HttpHandler } from 'msw'
+import { saveDb } from '../db'
+import type { MockDb } from '../db'
+import { fixtureClients } from '../fixtures/clients'
+import type { Client, Notification, Placement } from '~/types'
+
+/** Everything the pass-through handlers need from the outside world. */
+export interface PassthroughDeps {
+  /**
+   * Performs a request against the real API. The browser default is
+   * `req => fetch(bypass(req))`; tests substitute a map-serving fake,
+   * so the handlers run in Node without any server.
+   */
+  realFetch: (req: Request) => Promise<Response>
+  /** The live mock db. */
+  db: () => MockDb
+}
+
+/** openapi.yaml's `Client`: what the real API serves, before the billing decoration. */
+type UndecoratedClient = Omit<Client, 'rules_configured' | 'template_id' | 'created_by_import_id'>
+
+/** The request body of `PUT /clients/{id}` (name and fee are required, billing_config optional). */
+type ClientInput = { name?: unknown; fee_percentage?: string | number; billing_config?: Client['billing_config'] }
+
+/** The fixture ids: db entries for these are served instead of the real API; everything else passes through. */
+const FIXTURE_IDS = new Set(fixtureClients.map(c => c.id))
+/** The real API's list page cap. */
+const REAL_PAGE = 200
+/** Safety cap for the fetch-all-real loops (25 × 200 = 5000 records). */
+const MAX_PAGES = 25
+
+/**
+ * The API is cross-origin (`:3000` app → `:8080` API), and a response the
+ * worker synthesizes does not inherit the real backend's CORS headers —
+ * without these the app could not read a single mocked response. The
+ * origin is echoed back (the real API allows the app origin the same
+ * way). Exported for Task 7's billing handlers, which need them too.
+ */
+export function corsHeaders(request: Request): Record<string, string> {
+  const origin = request.headers.get('origin')
+  return { 'Access-Control-Allow-Origin': origin ?? '*', Vary: 'Origin' }
+}
+
+/** A preflight answer for a mock-owned path (relayed real responses already carry the real API's own CORS). */
+export function preflight(request: Request): Response {
+  return new HttpResponse(null, {
+    status: 204,
+    headers: {
+      ...corsHeaders(request),
+      'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
+      // Whatever the browser asked for (content-type, tracing headers, …).
+      'Access-Control-Allow-Headers': request.headers.get('access-control-request-headers') ?? 'content-type',
+      'Access-Control-Max-Age': '86400',
+    },
+  })
+}
+
+function nowIso(): string {
+  return new Date().toISOString()
+}
+
+function intParam(url: URL, name: string, fallback: number): number {
+  const raw = url.searchParams.get(name)
+  if (raw === null) return fallback
+  const v = Number(raw)
+  return Number.isInteger(v) && v >= 0 ? v : fallback
+}
+
+/** Performs a real request; null when it could not be performed at all (backend down). */
+async function realRes(deps: PassthroughDeps, req: Request): Promise<Response | null> {
+  try {
+    return await deps.realFetch(req)
+  } catch {
+    return null
+  }
+}
+
+/** The error envelope of the API contract, with the CORS the mock must add itself. */
+function errorJson(request: Request, status: number, code: string, message: string, details?: unknown): Response {
+  return HttpResponse.json(
+    { error: { code, message, ...(details !== undefined ? { details } : {}) } },
+    { status, headers: corsHeaders(request) },
+  )
+}
+
+/**
+ * Adds the billing contract's three fields to a real client, from the
+ * mock's own store keyed by the real client id (default: nothing
+ * configured — the design's "decorate without logic").
+ */
+function decorate(c: UndecoratedClient, db: MockDb): Client {
+  const overlay = db.clients[c.id]
+  const rules = db.rules[c.id]
+  return {
+    ...c,
+    rules_configured: overlay?.rules_configured ?? rules?.configured ?? false,
+    template_id: overlay?.template_id ?? rules?.template_id ?? null,
+    created_by_import_id: overlay?.created_by_import_id ?? null,
+  }
+}
+
+/** The fixture clients as the list shows them, filtered the way the real API filters. */
+function fixtureView(db: MockDb, q: string | null, onlyRulesMissing: boolean): Client[] {
+  let items = Object.values(db.clients).filter(c => FIXTURE_IDS.has(c.id)).map(c => decorate(c, db))
+  if (onlyRulesMissing) items = items.filter(c => !c.rules_configured)
+  if (q) items = items.filter(c => c.name.toLowerCase().includes(q.toLowerCase()))
+  return items
+}
+
+/**
+ * Every real client, paged through 200 at a time — the decoration
+ * decides `rules_missing`, so the whole list must be seen before the
+ * filter can run. A `Response` return relays a real error; an empty
+ * array means the real API could not be reached at all.
+ */
+async function fetchAllRealClients(deps: PassthroughDeps, origin: string, q: string | null): Promise<UndecoratedClient[] | Response> {
+  const out: UndecoratedClient[] = []
+  let offset = 0
+  for (let page = 0; page < MAX_PAGES; page++) {
+    const u = new URL('/clients', origin)
+    u.searchParams.set('limit', String(REAL_PAGE))
+    u.searchParams.set('offset', String(offset))
+    if (q) u.searchParams.set('q', q)
+    const res = await realRes(deps, new Request(u.toString()))
+    if (!res) break
+    if (!res.ok) return res
+    const body = await res.json() as { items?: UndecoratedClient[]; total?: number }
+    const items = body.items ?? []
+    out.push(...items)
+    offset += items.length
+    if (items.length === 0 || offset >= (body.total ?? out.length)) break
+  }
+  return out
+}
+
+/** Every real notification, paged through the same way, so the merge and its paging are exact. */
+async function fetchAllRealNotifications(deps: PassthroughDeps, origin: string, unreadOnly: boolean): Promise<Notification[] | Response> {
+  const out: Notification[] = []
+  let offset = 0
+  for (let page = 0; page < MAX_PAGES; page++) {
+    const u = new URL('/notifications', origin)
+    u.searchParams.set('limit', String(REAL_PAGE))
+    u.searchParams.set('offset', String(offset))
+    if (unreadOnly) u.searchParams.set('unread', 'true')
+    const res = await realRes(deps, new Request(u.toString()))
+    if (!res) break
+    if (!res.ok) return res
+    const body = await res.json() as { items?: Notification[]; total?: number }
+    const items = body.items ?? []
+    out.push(...items)
+    offset += items.length
+    if (items.length === 0 || offset >= (body.total ?? out.length)) break
+  }
+  return out
+}
+
+/**
+ * The pass-through surface of the billing contract (the design's
+ * boundary: real entities keep coming from the real API; the mock adds
+ * the billing fields, the fixture clients and the mock notifications).
+ *
+ * Failure policy, kept deliberate: when the real API answers, its
+ * status (200 or error) is relayed as-is; when it cannot be reached
+ * at all, the client and notification handlers still serve their mock
+ * data (the billing screens must work before the backend exists),
+ * while placements — a purely real resource — fail like the backend
+ * fails.
+ *
+ * The `OPTIONS` preflights are answered here for these paths only:
+ * relaying them would send them to the real API (whose CORS allows
+ * the app origin), but with the backend down every mutation would
+ * die on a failed preflight before the mock could answer it.
+ */
+export function createPassthroughHandlers(deps: PassthroughDeps): HttpHandler[] {
+  /** Placement join names, cached per `{kind}/{id}` (also caches "Unknown" negatives). */
+  const names = new Map<string, string>()
+
+  async function joinName(
+    kind: 'clients' | 'candidates' | 'account-managers',
+    id: string | null | undefined,
+    pick: (body: Record<string, unknown>) => string,
+    origin: string,
+  ): Promise<string> {
+    if (!id) return 'Unknown'
+    const key = `${kind}/${id}`
+    const cached = names.get(key)
+    if (cached !== undefined) return cached
+    let name = 'Unknown'
+    try {
+      const res = await deps.realFetch(new Request(new URL(`/${kind}/${id}`, origin).toString()))
+      if (res.ok) {
+        const picked = pick(await res.json() as Record<string, unknown>)
+        if (picked) name = picked
+      }
+    } catch {
+      // Name unknown: the placement row still renders.
+    }
+    names.set(key, name)
+    return name
+  }
+
+  return [
+    // -------------------------------------------------------------- clients
+    http.get('*/clients', async ({ request }) => {
+      const db = deps.db()
+      const url = new URL(request.url)
+      const q = url.searchParams.get('q')
+      const limit = intParam(url, 'limit', 50)
+      const offset = intParam(url, 'offset', 0)
+      const cors = corsHeaders(request)
+
+      // The fixture clients come first, then the real page that follows them.
+      const fixtures = fixtureView(db, q, false)
+
+      // rules_missing is decided by the decoration, so every real page must be seen first.
+      if (url.searchParams.get('rules_missing') === 'true') {
+        const real = await fetchAllRealClients(deps, url.origin, q)
+        if (real instanceof Response) return real
+        const merged = [
+          ...fixtureView(db, q, true),
+          ...real.map(c => decorate(c, db)).filter(c => !c.rules_configured),
+        ]
+        return HttpResponse.json({ items: merged.slice(offset, offset + limit), total: merged.length }, { headers: cors })
+      }
+
+      // One real page, its offset shifted by the fixtures in front of it, so paging stays seamless.
+      const realUrl = new URL(request.url)
+      realUrl.searchParams.delete('rules_missing')
+      realUrl.searchParams.set('offset', String(Math.max(0, offset - fixtures.length)))
+      const res = await realRes(deps, new Request(realUrl.toString()))
+      if (res && !res.ok) return res
+      const body = (res ? await res.json() : { items: [] }) as { items?: UndecoratedClient[]; total?: number }
+      const realItems = (body.items ?? []).map(c => decorate(c, db))
+      const head = fixtures.slice(offset, offset + limit)
+      const room = Math.max(0, limit - head.length)
+      return HttpResponse.json(
+        {
+          items: [...head, ...realItems.slice(0, room)],
+          total: (body.total ?? realItems.length) + fixtures.length,
+        },
+        { headers: cors },
+      )
+    }),
+
+    http.get('*/clients/:id', async ({ request, params }) => {
+      const db = deps.db()
+      const id = String(params.id ?? '')
+
+      // A fixture id: served from the db, exactly as the seed (or a PUT) left it.
+      if (FIXTURE_IDS.has(id)) {
+        const entry = db.clients[id]
+        if (!entry) return errorJson(request, 404, 'not_found', 'Client not found')
+        return HttpResponse.json(entry, { headers: corsHeaders(request) })
+      }
+
+      const res = await realRes(deps, request)
+      // An unreachable real API fails the request the way the backend itself would.
+      if (!res) return HttpResponse.error()
+      if (!res.ok) return res
+      return HttpResponse.json(decorate(await res.json() as UndecoratedClient, db), { headers: corsHeaders(request) })
+    }),
+
+    http.put('*/clients/:id', async ({ request, params }) => {
+      const db = deps.db()
+      const id = String(params.id ?? '')
+
+      // A fixture id: an edit of the mock's own record.
+      if (FIXTURE_IDS.has(id)) {
+        const entry = db.clients[id]
+        if (!entry) return errorJson(request, 404, 'not_found', 'Client not found')
+        const input = await request.json() as ClientInput
+        if (typeof input?.name !== 'string' || input.name === '') {
+          return errorJson(request, 422, 'validation_failed', 'Invalid client', [{ field: 'name', rule: 'required', message: 'Name is required' }])
+        }
+        entry.name = input.name
+        // The app sends money/percent as strings by contract; a number is only formatted, never parsed back.
+        entry.fee_percentage = typeof input.fee_percentage === 'string' ? input.fee_percentage : Number(input.fee_percentage).toFixed(2)
+        if (input.billing_config !== undefined) entry.billing_config = input.billing_config
+        entry.updated_at = nowIso()
+        saveDb(db)
+        return HttpResponse.json(entry, { headers: corsHeaders(request) })
+      }
+
+      // A real id: the editable fields belong to the real API (body forwarded untouched).
+      const res = await realRes(deps, request)
+      if (!res) return HttpResponse.error()
+      if (!res.ok) return res
+      const body = await res.json() as UndecoratedClient
+      names.delete(`clients/${id}`) // a rename invalidates the placements join
+      return HttpResponse.json(decorate(body, db), { headers: corsHeaders(request) })
+    }),
+
+    http.delete('*/clients/:id', async ({ request, params }) => {
+      const db = deps.db()
+      const id = String(params.id ?? '')
+
+      // A fixture id: the scripted invoices reference it, so it stays.
+      if (FIXTURE_IDS.has(id)) {
+        const count = Object.values(db.scenarios).filter(s => s.current.client_id === id).length
+        return errorJson(request, 409, 'in_use', `This client is referenced by ${count === 1 ? '1 invoice' : `${count} invoices`}`, [{ resource: 'invoices', count }])
+      }
+
+      const res = await realRes(deps, request)
+      if (!res) return HttpResponse.error()
+      if (res.ok) {
+        // The overlay entry (if any) is stale now.
+        if (db.clients[id] !== undefined) {
+          delete db.clients[id]
+          saveDb(db)
+        }
+        names.delete(`clients/${id}`)
+      }
+      return res
+    }),
+
+    // ----------------------------------------------------------- placements
+    // Names joined from real GETs, cached per id — the only thing the
+    // billing contract adds here (PlacementWithNames).
+    http.get('*/placements', async ({ request }) => {
+      const res = await realRes(deps, request)
+      if (!res) return HttpResponse.error()
+      if (!res.ok) return res
+      const body = await res.json() as { items?: Placement[]; total?: number }
+      const origin = new URL(request.url).origin
+      const items = await Promise.all((body.items ?? []).map(async p => {
+        const [clientName, candidateName, accountManagerName] = await Promise.all([
+          joinName('clients', p.client_id, b => (typeof b.name === 'string' ? b.name : ''), origin),
+          joinName('candidates', p.candidate_id, b => [b.first_name, b.last_name].filter(v => typeof v === 'string' && v).join(' '), origin),
+          joinName('account-managers', p.account_manager_id, b => (typeof b.name === 'string' ? b.name : ''), origin),
+        ])
+        return { ...p, client_name: clientName, candidate_name: candidateName, account_manager_name: accountManagerName }
+      }))
+      return HttpResponse.json({ items, total: body.total ?? items.length }, { headers: corsHeaders(request) })
+    }),
+
+    // -------------------------------------------------------- notifications
+    // Real ones plus the mock's own, newest first, paged exactly.
+    http.get('*/notifications', async ({ request }) => {
+      const db = deps.db()
+      const url = new URL(request.url)
+      const unreadOnly = url.searchParams.get('unread') === 'true'
+      const limit = intParam(url, 'limit', 50)
+      const offset = intParam(url, 'offset', 0)
+
+      const real = await fetchAllRealNotifications(deps, url.origin, unreadOnly)
+      if (real instanceof Response) return real
+      const mock = db.notifications.filter(n => !unreadOnly || !n.read_at)
+      const merged = [...real, ...mock].sort((a, b) => (a.created_at < b.created_at ? 1 : a.created_at > b.created_at ? -1 : 0))
+      return HttpResponse.json({ items: merged.slice(offset, offset + limit), total: merged.length }, { headers: corsHeaders(request) })
+    }),
+
+    // Mark-all: a billing-contract endpoint; the real API only knows
+    // per-id reads, so the mock marks its own and forwards one per real
+    // unread notification.
+    http.post('*/notifications/read-all', async ({ request }) => {
+      const db = deps.db()
+      const origin = new URL(request.url).origin
+      try {
+        const u = new URL('/notifications', origin)
+        u.searchParams.set('unread', 'true')
+        u.searchParams.set('limit', String(REAL_PAGE))
+        const res = await deps.realFetch(new Request(u.toString()))
+        if (res.ok) {
+          const body = await res.json() as { items?: Notification[] }
+          for (const n of body.items ?? []) {
+            if (!n.read_at) await deps.realFetch(new Request(new URL(`/notifications/${n.id}/read`, origin).toString(), { method: 'POST' }))
+          }
+        }
+      } catch {
+        // Real API unreachable: the mock ones below are all there is.
+      }
+      let changed = false
+      for (const n of db.notifications) {
+        if (!n.read_at) {
+          n.read_at = nowIso()
+          changed = true
+        }
+      }
+      if (changed) saveDb(db)
+      return new HttpResponse(null, { status: 204, headers: corsHeaders(request) })
+    }),
+
+    // Mark-one: the mock's own notification ids never exist on the real
+    // API, so they are answered here; everything else passes through.
+    http.post('*/notifications/:id/read', async ({ request, params }) => {
+      const db = deps.db()
+      const id = String(params.id ?? '')
+      const mock = db.notifications.find(n => n.id === id)
+      if (mock) {
+        if (!mock.read_at) {
+          mock.read_at = nowIso()
+          saveDb(db)
+        }
+        return new HttpResponse(null, { status: 204, headers: corsHeaders(request) })
+      }
+      const res = await realRes(deps, request)
+      if (!res) return HttpResponse.error()
+      return res
+    }),
+
+    // -------------------------------------------------------------- preflight
+    // CORS answers for the mock-owned paths only — a global OPTIONS
+    // handler would also eat the preflights of the real endpoints
+    // (tus uploads), whose real CORS headers expose what those need.
+    http.options('*/clients', ({ request }) => preflight(request)),
+    http.options('*/clients/:id', ({ request }) => preflight(request)),
+    http.options('*/placements', ({ request }) => preflight(request)),
+    http.options('*/notifications', ({ request }) => preflight(request)),
+    http.options('*/notifications/read-all', ({ request }) => preflight(request)),
+    http.options('*/notifications/:id/read', ({ request }) => preflight(request)),
+  ]
+}
