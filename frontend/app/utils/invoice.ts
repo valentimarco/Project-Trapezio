@@ -1,4 +1,4 @@
-import type { Invoice, MissingItem, Settings } from '~/types'
+import type { Invoice, InvoiceCharge, MissingItem, RuleCheck, Settings } from '~/types'
 import { normalizeDecimalInput } from '~/utils/format'
 import { normalizeAttribute } from '~/utils/matches'
 
@@ -60,6 +60,49 @@ export function invoiceActions(inv: Invoice): InvoiceActionState {
   }
   if (sendReason !== undefined) state.sendReason = sendReason
   return state
+}
+
+/** How often the editor re-asks for a queued invoice as a safety net for lost SSE events. */
+export const INVOICE_POLL_INTERVAL_MS = 2000
+
+/** The safety poll stops after five minutes instead of spinning forever. */
+export const INVOICE_POLL_MAX_MS = 5 * 60 * 1000
+
+/** Whether the loaded invoice's delivery is still queued (poll until it is not). */
+export function shouldPollInvoice(
+  invoice: Pick<Invoice, 'delivery'> | null | undefined,
+): boolean {
+  return invoice?.delivery?.status === 'queued'
+}
+
+/** Whether the queued-send safety poll has reached its five-minute cap. */
+export function pollExpired(startMs: number, nowMs: number): boolean {
+  return nowMs - startMs >= INVOICE_POLL_MAX_MS
+}
+
+/** A rule check's icon and the backend's message, rendered verbatim. */
+export function ruleCheckLine(check: RuleCheck): { icon: 'check' | 'x'; text: string } {
+  return {
+    icon: check.passed ? 'check' : 'x',
+    text: check.message,
+  }
+}
+
+/**
+ * The line modal's starting form. Description and amount are prefilled for
+ * an edit (amount stays the backend string or empty while missing), but the
+ * audit reason ALWAYS starts blank: every add or edit needs a new reason.
+ */
+export function chargeFormSeed(line?: InvoiceCharge | null): {
+  description: string
+  amount: string
+  audit_reason: string
+} {
+  return {
+    description: line?.description ?? '',
+    amount: line?.amount ?? '',
+    audit_reason: '',
+  }
 }
 
 /** `client:<id>:rules` and `client:<id>:template` → the client id. */

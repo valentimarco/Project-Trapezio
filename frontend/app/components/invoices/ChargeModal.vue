@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { Invoice, InvoiceCharge } from '~/types'
 import { ApiError } from '~/utils/apiError'
-import { chargeInput } from '~/utils/invoice'
+import { chargeFormSeed, chargeInput } from '~/utils/invoice'
 import { useInvoiceActionError, useInvoiceWrite } from '~/composables/useInvoiceEditor'
 
 /**
@@ -31,9 +31,10 @@ const formError = ref('')
 const saving = ref(false)
 
 function seed(): void {
-  form.description = props.charge?.description ?? ''
-  form.amount = props.charge?.amount ?? ''
-  form.audit_reason = props.charge?.audit_reason ?? ''
+  const values = chargeFormSeed(props.charge)
+  form.description = values.description
+  form.amount = values.amount
+  form.audit_reason = values.audit_reason
   errors.value = {}
   formError.value = ''
 }

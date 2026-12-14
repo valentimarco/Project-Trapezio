@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { routeEvent, type GyverEvent, type WireNotification } from '../../app/utils/eventRouting'
+import { REFETCH_VITAL_KEYS, routeEvent, type GyverEvent, type WireNotification } from '../../app/utils/eventRouting'
 
 let seq = 0
 
@@ -73,5 +73,8 @@ describe('routeEvent', () => {
   })
   it('changed without ids invalidates only the list', () => {
     expect(routeEvent({ type: 'changed', data: { resource: 'clients' } })).toEqual([{ invalidate: ['clients'] }])
+  })
+  it('reconnect and tab-visible refetch invalidate dashboard, invoices and notifications', () => {
+    expect(REFETCH_VITAL_KEYS).toEqual([['dashboard'], ['invoices'], ['notifications']])
   })
 })

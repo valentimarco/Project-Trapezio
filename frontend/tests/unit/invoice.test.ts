@@ -1,14 +1,19 @@
 import { describe, expect, it } from 'vitest'
-import type { Invoice, MissingItem } from '../../app/types'
+import type { Invoice, InvoiceCharge, MissingItem, RuleCheck } from '../../app/types'
 import {
+  chargeFormSeed,
   chargeInput,
   clientIdFromKey,
   deleteConfirmText,
   fillPayload,
+  INVOICE_POLL_MAX_MS,
   invoiceActions,
   missingInputKind,
   patchInput,
+  pollExpired,
+  ruleCheckLine,
   sendConfirmText,
+  shouldPollInvoice,
 } from '../../app/utils/invoice'
 
 /**
@@ -68,6 +73,34 @@ function mi(
     source: null,
     rule_id: null,
     current_value: null,
+    ...over,
+  }
+}
+
+function charge(over: Partial<InvoiceCharge> = {}): InvoiceCharge {
+  return {
+    id: 'ch-1',
+    invoice_id: 'inv-1',
+    placement_id: null,
+    subscription_id: null,
+    source: 'manual',
+    description: 'Additional consulting',
+    amount: '200.00',
+    calculation: null,
+    overridden: false,
+    audit_reason: null,
+    created_at: '2026-12-01T07:00:02Z',
+    updated_at: '2026-12-01T07:00:03Z',
+    ...over,
+  }
+}
+
+function check(over: Partial<RuleCheck> = {}): RuleCheck {
+  return {
+    rule_id: null,
+    type: 'client_configured',
+    passed: true,
+    message: 'Billing rules are configured for this client',
     ...over,
   }
 }
@@ -351,6 +384,95 @@ describe('patchInput', () => {
         audit_reason: 'A reason is required',
         _: 'Nothing to save',
       },
+    })
+  })
+})
+
+describe('ruleCheckLine', () => {
+  it('renders every backend message verbatim, including client_configured', () => {
+    const passed = check({ passed: true, message: 'Billing rules are configured for this client' })
+    const failed = check({ passed: false, message: 'Billing rules are not configured for this client' })
+    expect(ruleCheckLine(passed)).toEqual({ icon: 'check', text: passed.message })
+    expect(ruleCheckLine(failed)).toEqual({ icon: 'x', text: failed.message })
+    expect(ruleCheckLine(failed).text).toBe('Billing rules are not configured for this client')
+  })
+
+  it('follows passed for a normal rule check and keeps its message', () => {
+    const passed = check({
+      rule_id: 'r-1',
+      type: 'payment_terms',
+      passed: true,
+      message: 'Due 30 days after issue',
+    })
+    const failed = check({
+      rule_id: 'r-2',
+      type: 'require_external_id',
+      passed: false,
+      message: 'CRM id is missing',
+    })
+    expect(ruleCheckLine(passed)).toEqual({ icon: 'check', text: 'Due 30 days after issue' })
+    expect(ruleCheckLine(failed)).toEqual({ icon: 'x', text: 'CRM id is missing' })
+  })
+})
+
+describe('queued-send polling', () => {
+  it('polls only while the backend reports delivery queued', () => {
+    expect(shouldPollInvoice(inv({
+      status: 'ready_for_review',
+      delivery: { status: 'queued', to: null, cc: [], attempted_at: null, sent_at: null, error: null },
+    }))).toBe(true)
+    for (const status of ['sent', 'failed', 'not_sent'] as const) {
+      expect(shouldPollInvoice(inv({
+        status: 'ready_for_review',
+        delivery: { status, to: null, cc: [], attempted_at: null, sent_at: null, error: null },
+      }))).toBe(false)
+    }
+    expect(shouldPollInvoice(inv({ delivery: undefined as any }))).toBe(false)
+    expect(shouldPollInvoice(undefined)).toBe(false)
+    expect(shouldPollInvoice(null)).toBe(false)
+  })
+
+  it('caps the safety poll at five minutes', () => {
+    const start = 1_000_000
+    expect(INVOICE_POLL_MAX_MS).toBe(5 * 60 * 1000)
+    expect(pollExpired(start, start)).toBe(false)
+    expect(pollExpired(start, start + INVOICE_POLL_MAX_MS - 1)).toBe(false)
+    expect(pollExpired(start, start + INVOICE_POLL_MAX_MS)).toBe(true)
+    expect(pollExpired(start, start + INVOICE_POLL_MAX_MS + 1)).toBe(true)
+  })
+})
+
+describe('chargeFormSeed', () => {
+  it('starts the reason empty for add, manual and overridden computed lines', () => {
+    expect(chargeFormSeed()).toEqual({ description: '', amount: '', audit_reason: '' })
+    expect(chargeFormSeed(null)).toEqual({ description: '', amount: '', audit_reason: '' })
+
+    const manual = charge({ audit_reason: 'Client-approved extra work', amount: '200.00' })
+    expect(chargeFormSeed(manual)).toEqual({
+      description: 'Additional consulting',
+      amount: '200.00',
+      audit_reason: '',
+    })
+
+    const overridden = charge({
+      source: 'placement',
+      description: 'Placement fee · Luca Verdi',
+      amount: '6600.00',
+      overridden: true,
+      audit_reason: 'Old override reason',
+    })
+    expect(chargeFormSeed(overridden)).toEqual({
+      description: 'Placement fee · Luca Verdi',
+      amount: '6600.00',
+      audit_reason: '',
+    })
+  })
+
+  it('keeps the amount a string and maps a null amount to empty', () => {
+    expect(chargeFormSeed(charge({ source: 'placement', amount: null }))).toEqual({
+      description: 'Additional consulting',
+      amount: '',
+      audit_reason: '',
     })
   })
 })

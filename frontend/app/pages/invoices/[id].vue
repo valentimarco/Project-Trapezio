@@ -4,7 +4,14 @@ import type { BreadcrumbItem, DropdownMenuItem } from '@nuxt/ui'
 import type { Invoice, Settings } from '~/types'
 import { ApiError } from '~/utils/apiError'
 import { formatDate, formatDateTime, formatMoney } from '~/utils/format'
-import { deleteConfirmText, invoiceActions, sendConfirmText } from '~/utils/invoice'
+import {
+  deleteConfirmText,
+  INVOICE_POLL_INTERVAL_MS,
+  invoiceActions,
+  pollExpired,
+  sendConfirmText,
+  shouldPollInvoice,
+} from '~/utils/invoice'
 import { qk } from '~/utils/queryKeys'
 import { statusColor } from '~/utils/statusColor'
 import {
@@ -38,6 +45,7 @@ const {
   data: invoice,
   error,
   isPending,
+  refetch: refetchInvoice,
 } = useQuery<Invoice, ApiError>({
   key: () => qk.invoices.one(id.value),
   // While a delete is in flight (and after it succeeds) never refetch the
@@ -83,6 +91,49 @@ const sending = ref(false)
 const queued = computed(() => invoice.value?.delivery?.status === 'queued')
 const sendBusy = computed(() => sending.value || queued.value)
 const sendLabel = computed(() => actions.value?.sendLabel ?? 'Send')
+
+// Safety poll for a queued delivery: the SSE event normally finishes it,
+// but a dropped stream must not leave the page spinning on "Sending…".
+// Every 2 s the detail is refetched until the backend says it is no longer
+// queued; after five minutes the poll stops and a muted hint says to reload.
+const sendPollExpired = ref(false)
+let sendPollTimer: ReturnType<typeof setInterval> | undefined
+let sendPollStartedAt = 0
+
+function stopSendPoll(): void {
+  if (sendPollTimer) clearInterval(sendPollTimer)
+  sendPollTimer = undefined
+}
+
+function startSendPoll(): void {
+  stopSendPoll()
+  sendPollStartedAt = Date.now()
+  sendPollExpired.value = false
+  sendPollTimer = setInterval(() => {
+    if (pollExpired(sendPollStartedAt, Date.now())) {
+      stopSendPoll()
+      sendPollExpired.value = true
+      return
+    }
+    if (leaving.value) return
+    void refetchInvoice()
+  }, INVOICE_POLL_INTERVAL_MS)
+}
+
+watch([id, () => shouldPollInvoice(invoice.value)], ([nextId, poll], previous) => {
+  if (previous && previous[0] !== nextId) {
+    stopSendPoll()
+    sendPollExpired.value = false
+  }
+  if (!poll) {
+    stopSendPoll()
+    sendPollExpired.value = false
+    return
+  }
+  if (!sendPollTimer) startSendPoll()
+}, { immediate: true })
+
+onBeforeUnmount(stopSendPoll)
 
 const sendTooltip = computed<string | undefined>(() => {
   const current = actions.value
@@ -252,6 +303,9 @@ function retry(): void {
               :disabled="sendBusy"
               @click="send"
             />
+            <span v-if="sendPollExpired" class="text-xs text-muted">
+              Still sending… reload to check
+            </span>
 
             <UButton
               v-if="actions.markPaid"

@@ -3,6 +3,19 @@ import { qk } from './queryKeys'
 import { statusColor } from './statusColor'
 
 /**
+ * Query keys refreshed when the SSE connection comes back or the tab
+ * becomes visible: the vitals plus the invoice prefix, which covers both
+ * the invoices list and any open invoice detail (and its preview), so a
+ * missed `invoice_sent`/`invoice_send_failed` cannot leave a page spinning
+ * on "Sending…".
+ */
+export const REFETCH_VITAL_KEYS: readonly (readonly unknown[])[] = [
+  qk.dashboard,
+  qk.invoices.all,
+  qk.notifications,
+]
+
+/**
  * Pure event routing: the design's dispatch table ("Human in the loop:
  * the model"), from one SSE frame to the cache invalidations, import
  * patches and toasts it causes. No store access, no side effects —

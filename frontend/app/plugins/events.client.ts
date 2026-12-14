@@ -2,7 +2,7 @@ import { useQueryCache, type EntryKey } from '@pinia/colada'
 import type { Pinia } from 'pinia'
 import { watch } from 'vue'
 import { useEventsStore } from '../stores/events'
-import type { EventAction } from '../utils/eventRouting'
+import { REFETCH_VITAL_KEYS, type EventAction } from '../utils/eventRouting'
 import { planImportPatches } from '../utils/importPatch'
 import { qk } from '../utils/queryKeys'
 
@@ -10,9 +10,10 @@ import { qk } from '../utils/queryKeys'
  * The app side of the event stream: opens the one global connection once
  * and applies what `routeEvent` decided — the store computes the actions
  * (staying unit-testable), this plugin is the only place that touches
- * the query cache and the toaster. It also refetches the dashboard and
- * the notifications when the connection comes back or the tab becomes
- * visible: server state is the truth, so a missed event never hides work.
+ * the query cache and the toaster. It also refetches the dashboard, the
+ * invoices (list and an open detail) and the notifications when the
+ * connection comes back or the tab becomes visible: server state is the
+ * truth, so a missed event never hides work.
  */
 export default defineNuxtPlugin((nuxtApp) => {
   const pinia = nuxtApp.$pinia as Pinia
@@ -66,8 +67,9 @@ export default defineNuxtPlugin((nuxtApp) => {
   events.onActions(applyActions)
 
   function refetchVitals() {
-    queryCache.invalidateQueries({ key: qk.dashboard as EntryKey })
-    queryCache.invalidateQueries({ key: qk.notifications as EntryKey })
+    for (const key of REFETCH_VITAL_KEYS) {
+      queryCache.invalidateQueries({ key: key as EntryKey })
+    }
   }
 
   // Back after a drop: whatever the missed events changed, refetch it.
