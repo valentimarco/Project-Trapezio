@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import type { InUseDetail } from '~/types'
+import { inUseText } from '~/utils/inUse'
 
 /**
  * The confirmation behind every destructive action ("Visual design": a
@@ -7,9 +8,8 @@ import type { InUseDetail } from '~/types'
  * click outside and the header's X dismiss it (Nuxt UI's default), and
  * `useConfirm` normalises every dismissal to `false`. When the action is
  * refused with a `409 in_use`, `inUse` lists what still references the
- * record: there is nothing left to confirm, so only "Close" stays.
- * Task 14 renders the list through `inUseText`; until then each entry
- * shows as `${count} ${resource}`.
+ * record (empty when the backend sent no details, as it does today): there
+ * is nothing left to confirm, so only "Close" stays.
  */
 defineProps<{
   title: string
@@ -31,18 +31,14 @@ const emit = defineEmits<{ close: [confirmed: boolean] }>()
     <template #body>
       <UAlert v-if="inUse?.length" color="error" title="Still in use">
         <template #description>
-          <ul class="list-disc ps-5">
-            <li v-for="(detail, index) in inUse" :key="index">
-              {{ detail.count }} {{ detail.resource }}
-            </li>
-          </ul>
+          {{ inUseText(inUse) }}
         </template>
       </UAlert>
     </template>
 
     <template #footer>
       <UButton
-        v-if="inUse?.length"
+        v-if="inUse !== undefined"
         label="Close"
         color="neutral"
         variant="outline"
