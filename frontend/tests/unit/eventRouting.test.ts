@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { REFETCH_VITAL_KEYS, routeEvent, type GyverEvent, type WireNotification } from '../../app/utils/eventRouting'
+import { REFETCH_VITAL_KEYS, routeEvent, type GyverEvent } from '../../app/utils/eventRouting'
+import type { WireNotification } from '../../app/utils/notificationKinds'
 
 let seq = 0
 

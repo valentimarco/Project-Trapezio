@@ -85,7 +85,9 @@ export function useInvoicePdf(invoiceId: MaybeRefOrGetter<string>): {
       document.body.appendChild(anchor)
       anchor.click()
       anchor.remove()
-      URL.revokeObjectURL(url)
+      // Some browsers abort a download if its object URL is revoked in the
+      // same task as the click; keep it alive briefly.
+      setTimeout(() => URL.revokeObjectURL(url), 4000)
     } catch (error) {
       toast.add({
         title: error instanceof ApiError ? error.ui.message : 'The request failed',

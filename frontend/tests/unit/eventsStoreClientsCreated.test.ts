@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { useEventsStore } from '../../app/stores/events'
-import type { GyverEvent, WireNotification } from '../../app/utils/eventRouting'
+import type { GyverEvent } from '../../app/utils/eventRouting'
+import type { WireNotification } from '../../app/utils/notificationKinds'
 
 /**
  * The `clients_created` side of the events store: the flow page's "N new

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { useQuery, useQueryCache, type EntryKey } from '@pinia/colada'
 import { ApiError } from '~/utils/apiError'
-import type { WireNotification } from '~/utils/eventRouting'
+import type { WireNotification } from '~/utils/notificationKinds'
 import { formatDateTime } from '~/utils/format'
 import { notificationColor } from '~/utils/notificationKinds'
 import { notificationLink } from '~/utils/notificationLink'

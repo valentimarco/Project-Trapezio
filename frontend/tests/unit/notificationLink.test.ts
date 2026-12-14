@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { notificationLink } from '../../app/utils/notificationLink'
-import type { WireNotification } from '../../app/utils/eventRouting'
+import type { WireNotification } from '../../app/utils/notificationKinds'
 
 /** A notification as `GET /notifications` serves it, with the kind under test. */
 function n(kind: WireNotification['kind'], over: Partial<WireNotification> = {}): WireNotification {

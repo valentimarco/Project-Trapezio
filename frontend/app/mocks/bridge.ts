@@ -1,7 +1,7 @@
 import { saveDb, testDb } from './db'
 import { useEventsStore } from '../stores/events'
-import type { GyverEvent, WireNotification } from '../utils/eventRouting'
-import type { NotificationKind } from '../utils/eventRouting'
+import type { GyverEvent } from '../utils/eventRouting'
+import type { NotificationKind, WireNotification } from '../utils/notificationKinds'
 import type { ChangedEvent, Client, Notification } from '~/types'
 
 /**

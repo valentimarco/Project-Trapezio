@@ -27,7 +27,6 @@ export const REFETCH_VITAL_KEYS: readonly (readonly unknown[])[] = [
  * table stays trivially testable and one place to read.
  */
 
-export type { NotificationKind, WireNotification } from './notificationKinds'
 
 /** The three frames of `/events`; for a notification the SSE id equals `data.id`. */
 export type GyverEvent =

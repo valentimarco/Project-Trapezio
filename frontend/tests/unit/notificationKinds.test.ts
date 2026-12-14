@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { routeEvent, type GyverEvent, type WireNotification } from '../../app/utils/eventRouting'
+import { routeEvent, type GyverEvent } from '../../app/utils/eventRouting'
 import { NOTIFICATION_KINDS, notificationColor, type NotificationKind } from '../../app/utils/notificationKinds'
 import { notificationLink } from '../../app/utils/notificationLink'
 

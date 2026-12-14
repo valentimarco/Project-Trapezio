@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { useEventsStore } from '../../app/stores/events'
-import type { EventAction, GyverEvent, WireNotification } from '../../app/utils/eventRouting'
+import type { EventAction, GyverEvent } from '../../app/utils/eventRouting'
+import type { WireNotification } from '../../app/utils/notificationKinds'
 
 let seq = 0
 

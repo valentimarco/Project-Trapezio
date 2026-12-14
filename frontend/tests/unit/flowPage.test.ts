@@ -6,7 +6,8 @@ import { handleActionError, type ActionToast } from '../../app/composables/useAc
 import { openImportStream, useImportStream } from '../../app/composables/useImportStream'
 import { useEventsStore } from '../../app/stores/events'
 import { ApiError, toUiError } from '../../app/utils/apiError'
-import type { GyverEvent, WireNotification } from '../../app/utils/eventRouting'
+import type { GyverEvent } from '../../app/utils/eventRouting'
+import type { WireNotification } from '../../app/utils/notificationKinds'
 
 /**
  * The flow page's action-error contract and the per-import SSE seam.

@@ -1,7 +1,8 @@
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
 import type { ClientsCreatedPayload, StageEvent } from '~/types'
-import { routeEvent, parseFrame, type EventAction, type FrameKind, type GyverEvent, type WireNotification } from '../utils/eventRouting'
+import { routeEvent, parseFrame, type EventAction, type FrameKind, type GyverEvent } from '../utils/eventRouting'
+import type { WireNotification } from '../utils/notificationKinds'
 
 /**
  * The one global SSE connection and the event bookkeeping around it
