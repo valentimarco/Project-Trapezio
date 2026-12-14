@@ -147,6 +147,36 @@ describe('useEventsStore', () => {
     expect(s.stageEvents('I')).toHaveLength(200)
     expect(s.stageEvents('J')).toEqual([])
   })
+  it('stage events dedupe by notification id per import', () => {
+    const s = useEventsStore()
+    const id = '0193f000-0000-7000-8000-000000000021'
+    const payload = { import_job_id: 'I', stage: 'split', phase: 'started' }
+    const payloadJ = { import_job_id: 'J', stage: 'split', phase: 'started' }
+    s.ingest(n('gyver_stage', payload, 'I', 't', id))
+    s.ingest(n('gyver_stage', payload, 'I', 't', id))
+    s.ingest(n('gyver_stage', payloadJ, 'J', 't', id))
+    expect(s.stageEvents('I')).toEqual([payload])
+    expect(s.stageEvents('J')).toEqual([payloadJ])
+  })
+  it('stage events are sorted by notification id regardless of arrival order', () => {
+    const s = useEventsStore()
+    const id = (i: number) => `0193f000-0000-7000-8000-${i.toString().padStart(12, '0')}`
+    s.ingest(n('gyver_stage', { import_job_id: 'I', stage: 'chunk', phase: 'stopped' }, 'I', 't', id(3)))
+    s.ingest(n('gyver_stage', { import_job_id: 'I', stage: 'profile', phase: 'started' }, 'I', 't', id(1)))
+    s.ingest(n('gyver_stage', { import_job_id: 'I', stage: 'split', phase: 'started' }, 'I', 't', id(2)))
+    expect(s.stageEvents('I').map(e => e.stage)).toEqual(['profile', 'split', 'chunk'])
+  })
+  it('the 200-event cap keeps the newest ids, not the latest arrivals', () => {
+    const s = useEventsStore()
+    const id = (i: number) => `0193f000-0000-7000-8000-${i.toString().padStart(12, '0')}`
+    for (let i = 205; i >= 1; i--) {
+      s.ingest(n('gyver_stage', { import_job_id: 'I', stage: 'split', phase: 'started', seq: i } as Record<string, unknown>, 'I', 't', id(i)))
+    }
+    const kept = s.stageEvents('I') as unknown as { seq: number }[]
+    expect(kept).toHaveLength(200)
+    expect(kept[0]?.seq).toBe(6)
+    expect(kept.at(-1)?.seq).toBe(205)
+  })
   it('onEvent hears every event with its replay flag and unsubscribes', () => {
     const s = useEventsStore(); s.lastSeenId = '0193f000-0000-7000-8000-000000000005'
     const seen: boolean[] = []

@@ -32,6 +32,11 @@ const LS_KEY = 'gyver.lastEventId'
 /** Stage events kept per import (the stepper's history). */
 const MAX_STAGE_EVENTS = 200
 
+interface RecordedStageEvent {
+  id: string
+  payload: StageEvent
+}
+
 function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null
 }
@@ -77,8 +82,8 @@ export const useEventsStore = defineStore('events', () => {
   const connection = ref<ConnectionState>('connecting')
   /** Last notification id seen (UUIDv7: a plain string compare orders by time); persisted. */
   const lastSeenId = ref<string | null>(readLastSeenId())
-  /** import_job_id → its stage events, oldest first (internal, reactive). */
-  const stageEventsByImport = ref<Record<string, StageEvent[]>>({})
+  /** import_job_id → its stage events keyed and sorted by notification id (internal, reactive). */
+  const stageEventsByImport = ref<Record<string, RecordedStageEvent[]>>({})
   /** import_job_id → the latest `clients_created` payload (internal, reactive). */
   const clientsCreatedByImport = ref<Record<string, ClientsCreatedInfo>>({})
 
@@ -96,9 +101,9 @@ export const useEventsStore = defineStore('events', () => {
     }
   }
 
-  /** The stage events seen for one import, oldest first (the stepper's history). */
+  /** The stage events seen for one import, sorted by notification id (the stepper's history). */
   function stageEvents(importId: string): StageEvent[] {
-    return stageEventsByImport.value[importId] ?? []
+    return (stageEventsByImport.value[importId] ?? []).map(event => event.payload)
   }
 
   /** The latest `clients_created` notification for one import, replays included. */
@@ -107,13 +112,18 @@ export const useEventsStore = defineStore('events', () => {
   }
 
   // Recorded for every `gyver_stage`, replayed or not: a replay is exactly
-  // how a freshly opened import flow gets its full stage history back.
+  // how a freshly opened import flow gets its full stage history back. Both
+  // streams may deliver the same notification: dedupe by notification id and
+  // keep the list sorted by id (UUIDv7 orders by time), so "newest" is the
+  // highest id regardless of arrival order. The cap drops the oldest ids.
   function recordStageEvent(n: WireNotification) {
     if (!isRecord(n.payload)) return
     const p = n.payload as Record<string, unknown>
     if (typeof p.import_job_id !== 'string' || typeof p.stage !== 'string' || typeof p.phase !== 'string') return
     const list = stageEventsByImport.value[p.import_job_id] ?? []
-    list.push(n.payload as unknown as StageEvent)
+    if (list.some(item => item.id === n.id)) return
+    list.push({ id: n.id, payload: n.payload as unknown as StageEvent })
+    list.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
     if (list.length > MAX_STAGE_EVENTS) list.splice(0, list.length - MAX_STAGE_EVENTS)
     stageEventsByImport.value[p.import_job_id] = list
   }
