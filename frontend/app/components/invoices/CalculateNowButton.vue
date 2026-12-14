@@ -158,7 +158,7 @@ async function calculate(): Promise<void> {
 watch(latestRun, (run) => {
   if (run && isRunActive(run)) startPoll(run.id)
   else stopPoll()
-})
+}, { immediate: true })
 
 onBeforeUnmount(stopPoll)
 </script>
