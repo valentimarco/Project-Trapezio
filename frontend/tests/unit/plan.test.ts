@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { Parser, PlanColumn, SheetPlan, Target } from '../../app/types'
+import type { Parser, PlanColumn, PreviewCell, SheetPlan, Target } from '../../app/types'
 import {
   PARSERS,
   ROLES,
@@ -7,6 +7,8 @@ import {
   confirmErrorsBySheet,
   defaultParserFor,
   parserOptionsSchema,
+  previewColumns,
+  previewRows,
   setColumnParser,
   setColumnTarget,
 } from '../../app/utils/plan'
@@ -238,5 +240,45 @@ describe('confirmErrorsBySheet', () => {
 
   it('needs the colon after a sheet name', () => {
     expect(confirmErrorsBySheet(['Closing Q1 has no header'], ['Closing Q1'])).toEqual({ '': ['Closing Q1 has no header'] })
+  })
+})
+
+describe('previewColumns / previewRows', () => {
+  const preview: PreviewCell[][] = [
+    [
+      { index: 0, header: 'Note A', target: 'extra', raw: 'A', value: 'A' },
+      { index: 1, header: 'Note B', target: 'extra', raw: 'B', value: 'B' },
+      { index: 2, header: 'Start', target: 'placement.start_date', parser: 'date', raw: '01/03/2026', value: '2026-03-01T00:00:00Z' },
+      { index: 3, header: 'Start again', target: 'placement.start_date', parser: 'date', raw: '01/04/2026', value: '2026-04-01T00:00:00Z' },
+      { index: 4, header: 'Ignored', target: 'ignore', raw: 'x', value: 'x' },
+    ],
+    [
+      { index: 0, header: 'Note A', target: 'extra', raw: 'C', value: 'C' },
+      { index: 1, header: 'Note B', target: 'extra', raw: 'D', value: 'D' },
+      { index: 2, header: 'Start', target: 'placement.start_date', parser: 'date', raw: '01/05/2026', value: '2026-05-01T00:00:00Z' },
+      { index: 3, header: 'Start again', target: 'placement.start_date', parser: 'date', raw: '01/06/2026', value: '2026-06-01T00:00:00Z' },
+      { index: 4, header: 'Ignored', target: 'ignore', raw: 'y', value: 'y' },
+    ],
+  ]
+
+  it('keeps a separate grid column per source column, even for the same target', () => {
+    expect(previewColumns(preview)).toEqual([
+      { key: 'column-0', label: 'Note A' },
+      { key: 'column-1', label: 'Note B' },
+      { key: 'column-2', label: 'Start → placement.start_date' },
+      { key: 'column-3', label: 'Start again → placement.start_date' },
+      { key: 'column-4', label: 'Ignored' },
+    ])
+  })
+
+  it('looks each cell up by its own source column', () => {
+    const rows = previewRows(preview, [12, 13])
+    expect(rows.map(row => row.rowNumber)).toEqual([12, 13])
+    expect(rows[0]?.cells['column-0']?.value).toBe('A')
+    expect(rows[0]?.cells['column-1']?.value).toBe('B')
+    expect(rows[0]?.cells['column-2']?.value).toBe('2026-03-01T00:00:00Z')
+    expect(rows[0]?.cells['column-3']?.value).toBe('2026-04-01T00:00:00Z')
+    expect(rows[1]?.cells['column-0']?.value).toBe('C')
+    expect(rows[1]?.cells['column-3']?.value).toBe('2026-06-01T00:00:00Z')
   })
 })

@@ -1,4 +1,4 @@
-import type { Parser, SheetPlan, SheetRole, Target } from '~/types'
+import type { Parser, PreviewCell, SheetPlan, SheetRole, Target } from '~/types'
 
 /**
  * Review 1's pure model helpers: the enum lists the editor renders, the
@@ -222,4 +222,59 @@ export function confirmErrorsBySheet(details: string[], sheetNames: string[]): R
     ;(grouped[match] ??= []).push(detail)
   }
   return grouped
+}
+
+/** One grid column of the preview: a source column, not a target. */
+export interface PreviewColumn {
+  /** Stable key by source column index, so duplicate targets stay apart. */
+  key: string
+  label: string
+}
+
+/** One preview row, cells keyed by the same source column key. */
+export interface PreviewRow {
+  index: number
+  rowNumber?: number
+  cells: Record<string, PreviewCell>
+}
+
+function previewKey(cell: PreviewCell, position: number): string {
+  return typeof cell.index === 'number' ? `column-${cell.index}` : `position-${position}`
+}
+
+function previewLabel(cell: PreviewCell): string {
+  const header = cell.header ?? cell.target ?? `Column ${cell.index ?? ''}`
+  if (!cell.target || cell.target === 'extra' || cell.target === 'ignore') return header
+  return `${header} → ${cell.target}`
+}
+
+/**
+ * The preview grid's columns, in first-appearance order and keyed by the
+ * source column index. Two columns that share a target (several `extra`
+ * columns, or the same target mapped twice) each keep their own column:
+ * collapsing them by target would hide the duplicate mapping.
+ */
+export function previewColumns(preview: PreviewCell[][]): PreviewColumn[] {
+  const seen = new Set<string>()
+  const columns: PreviewColumn[] = []
+  for (const row of preview) {
+    row.forEach((cell, position) => {
+      const key = previewKey(cell, position)
+      if (seen.has(key)) return
+      seen.add(key)
+      columns.push({ key, label: previewLabel(cell) })
+    })
+  }
+  return columns
+}
+
+/** Preview rows with cells keyed by {@link previewColumns}' key. */
+export function previewRows(preview: PreviewCell[][], rowNumbers?: number[]): PreviewRow[] {
+  return preview.map((cells, index) => {
+    const byColumn: Record<string, PreviewCell> = {}
+    cells.forEach((cell, position) => {
+      byColumn[previewKey(cell, position)] = cell
+    })
+    return { index, rowNumber: rowNumbers?.[index], cells: byColumn }
+  })
 }

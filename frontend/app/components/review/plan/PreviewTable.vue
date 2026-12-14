@@ -3,13 +3,16 @@ import type { TableColumn } from '@nuxt/ui'
 import type { VNode } from 'vue'
 import type { PreviewCell } from '~/types'
 import { formatDate, formatMoney, formatPercent } from '~/utils/format'
+import { previewColumns, previewRows, type PreviewRow } from '~/utils/plan'
 
 /**
  * The preview grid (wireframe *Review 1*): `samples` run through the current
- * plan, one column per previewed target in order of first appearance. A cell
- * with an `issue` gets a red ring and a tooltip with the parser's message and
- * the raw text; values are shown by parser (dates DD/MM/YYYY, money and
- * percent as strings, bool Yes/No, lists joined, a full name as "First Last").
+ * plan, one grid column per *source column* in first-appearance order — two
+ * columns sharing a target (the normal case for `extra`) keep separate
+ * columns instead of collapsing into one. A cell with an `issue` gets a red
+ * ring and a tooltip with the parser's message and the raw text; values are
+ * shown by parser (dates DD/MM/YYYY, money and percent as strings, bool
+ * Yes/No, lists joined, a full name as "First Last").
  */
 const props = defineProps<{
   preview: PreviewCell[][]
@@ -18,29 +21,7 @@ const props = defineProps<{
 
 const UTooltip = resolveComponent('UTooltip')
 
-interface PreviewRow {
-  index: number
-  rowNumber?: number
-  cells: Record<string, PreviewCell>
-}
-
-const targets = computed(() => {
-  const seen: string[] = []
-  for (const row of props.preview) {
-    for (const cell of row) {
-      if (cell.target && !seen.includes(cell.target)) seen.push(cell.target)
-    }
-  }
-  return seen
-})
-
-const rows = computed<PreviewRow[]>(() => props.preview.map((cells, index) => {
-  const byTarget: Record<string, PreviewCell> = {}
-  for (const cell of cells) {
-    if (cell.target) byTarget[cell.target] = cell
-  }
-  return { index, rowNumber: props.rowNumbers?.[index], cells: byTarget }
-}))
+const rows = computed(() => previewRows(props.preview, props.rowNumbers))
 
 function formatCell(cell: PreviewCell): string {
   const value = cell.value
@@ -97,10 +78,10 @@ const columns = computed<TableColumn<PreviewRow>[]>(() => {
 
   return [
     ...withRowNumbers,
-    ...targets.value.map(target => ({
-      id: target,
-      header: target,
-      cell: ({ row }: { row: { original: PreviewRow } }) => cellContent(row.original.cells[target]),
+    ...previewColumns(props.preview).map(column => ({
+      id: column.key,
+      header: column.label,
+      cell: ({ row }: { row: { original: PreviewRow } }) => cellContent(row.original.cells[column.key]),
     })),
   ]
 })

@@ -4,6 +4,7 @@ import type { TabsItem } from '@nuxt/ui'
 import type { PlanSheet, SheetPlan } from '~/types'
 import { useActionError } from '~/composables/useActionError'
 import { useImportActions } from '~/composables/useImportActions'
+import { usePlanDrafts } from '~/composables/usePlanDrafts'
 import { ApiError } from '~/utils/apiError'
 import { confirmErrorsBySheet } from '~/utils/plan'
 import { qk } from '~/utils/queryKeys'
@@ -12,12 +13,11 @@ import { qk } from '~/utils/queryKeys'
  * Review 1, the plan (wireframe *Review 1 · plan*).
  *
  * Sheets come from `GET /imports/{id}/plan` (50 per page, paged with
- * `UPagination` only past that). Every sheet keeps a local reactive copy of
- * its plan: edits never touch the cached response, and a 600 ms debounce
- * sends `PUT /imports/{id}/plan` with only the sheets that differ from the
- * last saved plan. After a save the sheet is refetched for its new preview,
- * samples, column stats and the server-cleaned plan; edits made while that
- * PUT was in flight are kept.
+ * `UPagination` only past that). `usePlanDrafts` owns the local sheet copies:
+ * the first time a sheet is seeded it becomes the authority, later plan
+ * responses only add sheets they have not seen. A focus refetch or a cached
+ * page therefore cannot roll a saved edit back. The saved sheet is written
+ * back into every cached plan page, so returning to a page shows the edit.
  *
  * Confirm flushes a pending save first, then `POST /imports/{id}/confirm`.
  * A `422` message list is split by sheet name: the current tab shows its own
@@ -56,10 +56,36 @@ const { data: planData, error: planError, isPending } = useQuery<PlanPage, ApiEr
   })),
 })
 
-/** Per-sheet local copy, keyed by sheet id; survives page changes. */
-const sheetStates = reactive<Record<string, PlanSheet>>({})
-/** The plan the server last confirmed, as JSON, for cheap change detection. */
-const savedPlans = reactive<Record<string, string>>({})
+const {
+  sheets: sheetStates,
+  saveState,
+  warnings,
+  lastError,
+  dirtyIds,
+  seed,
+  edit,
+  flush,
+  retry,
+  dispose,
+} = usePlanDrafts({
+  debounceMs: SAVE_DEBOUNCE,
+  savePlan: sheets => unwrap(api.PUT('/imports/{id}/plan', {
+    params: { path: { id: props.importId } },
+    body: { sheets },
+  })),
+  fetchSheet: sheetId => unwrap(api.GET('/imports/{id}/plan/sheets/{sheetId}', {
+    params: { path: { id: props.importId, sheetId } },
+  })),
+  onCache: writeSheetToCache,
+})
+
+watch(lastError, (error) => {
+  if (error) onActionError(error)
+})
+
+watch(warnings, (list) => {
+  if (list.length) warningsOpen.value = true
+})
 
 const activeSheetId = ref('')
 
@@ -74,9 +100,7 @@ const activeTab = computed({
 })
 
 const errorsBySheet = ref<Record<string, string[]>>({})
-const warnings = ref<string[]>([])
 const warningsOpen = ref(false)
-const saveState = ref<'idle' | 'saving' | 'saved' | 'error'>('idle')
 const confirmPending = ref(false)
 let confirmed = false
 
@@ -133,53 +157,28 @@ const canConfirm = computed(() =>
 
 watch(planData, (data) => {
   if (!data) return
-  for (const sheet of data.sheets) {
-    if (!sheetStates[sheet.id] || !isDirty(sheet.id)) {
-      sheetStates[sheet.id] = clone(sheet)
-      savedPlans[sheet.id] = JSON.stringify(sheet.plan)
-    }
-  }
+  seed(data.sheets)
   if (!activeSheetId.value || !data.sheets.some(sheet => sheet.id === activeSheetId.value)) {
     activeSheetId.value = data.sheets[0]?.id ?? ''
   }
 }, { immediate: true })
 
-function clone<T>(value: T): T {
-  return JSON.parse(JSON.stringify(value)) as T
-}
-
-function isDirty(id: string): boolean {
-  const state = sheetStates[id]
-  return !!state && JSON.stringify(state.plan) !== savedPlans[id]
-}
-
-function dirtyIds(): string[] {
-  return Object.keys(sheetStates).filter(isDirty)
-}
-
-function hasSaveError(): boolean {
-  return saveState.value === 'error'
-}
-
-let timer: ReturnType<typeof setTimeout> | undefined
-let chain: Promise<void> = Promise.resolve()
-
-function scheduleSave(): void {
-  if (timer) clearTimeout(timer)
-  timer = setTimeout(() => {
-    timer = undefined
-    void flushSave()
-  }, SAVE_DEBOUNCE)
+/** Keep every cached plan page's copy of a refreshed sheet current. */
+function writeSheetToCache(sheet: PlanSheet): void {
+  for (const entry of queryCache.getEntries({ key: qk.imports.plan(props.importId) })) {
+    const data = entry.state.value.data as PlanPage | undefined
+    if (!data?.sheets?.some(item => item.id === sheet.id)) continue
+    queryCache.setQueryData<PlanPage>(entry.key, {
+      ...data,
+      sheets: data.sheets.map(item => item.id === sheet.id ? sheet : item),
+    })
+  }
 }
 
 /** A plan edit: keep it local, mark the plan unsaved and debounce the PUT. */
 function updatePlan(id: string, plan: SheetPlan): void {
-  const state = sheetStates[id]
-  if (!state) return
-  state.plan = plan
   errorsBySheet.value = {}
-  if (saveState.value !== 'saving') saveState.value = 'idle'
-  scheduleSave()
+  edit(id, plan)
 }
 
 function updateDefaults(defaults: Record<string, string>): void {
@@ -188,92 +187,14 @@ function updateDefaults(defaults: Record<string, string>): void {
   updatePlan(state.id, { ...state.plan, defaults })
 }
 
-/** Saves every dirty sheet now; concurrent calls run one after another. */
-function flushSave(): Promise<void> {
-  if (timer) {
-    clearTimeout(timer)
-    timer = undefined
-  }
-  const run = chain.then(() => saveDirty())
-  chain = run.catch(() => {})
-  return run
-}
-
-async function saveDirty(): Promise<void> {
-  const ids = dirtyIds()
-  if (!ids.length) {
-    if (saveState.value !== 'error') saveState.value = 'idle'
-    return
-  }
-
-  const snapshots: Record<string, string> = {}
-  const sheets = ids.map((id) => {
-    const plan = clone(sheetStates[id]!.plan)
-    snapshots[id] = JSON.stringify(plan)
-    return { sheet_id: id, plan }
-  })
-
-  saveState.value = 'saving'
-
-  let response: { warnings: string[] }
-  try {
-    response = await unwrap(api.PUT('/imports/{id}/plan', {
-      params: { path: { id: props.importId } },
-      body: { sheets },
-    }))
-  } catch (e) {
-    saveState.value = 'error'
-    onActionError(e)
-    return
-  }
-
-  if (response.warnings.length) {
-    warnings.value = response.warnings
-    warningsOpen.value = true
-  }
-
-  for (const item of sheets) {
-    try {
-      await refreshSheet(item.sheet_id, snapshots[item.sheet_id]!)
-    } catch (e) {
-      onActionError(e)
-    }
-  }
-
-  saveState.value = dirtyIds().length ? 'idle' : 'saved'
-}
-
-/** Take the server's preview; replace the plan only when it was not edited mid-save. */
-async function refreshSheet(id: string, snapshot: string): Promise<void> {
-  const detail = await unwrap(api.GET('/imports/{id}/plan/sheets/{sheetId}', {
-    params: { path: { id: props.importId, sheetId: id } },
-  }))
-  const state = sheetStates[id]
-  if (!state) return
-
-  state.preview = detail.preview
-  state.samples = detail.samples
-  state.column_stats = detail.column_stats
-  state.total_rows = detail.total_rows
-
-  if (JSON.stringify(state.plan) === snapshot) {
-    state.plan = detail.plan
-    state.plan_original = detail.plan_original
-    state.plan_source = detail.plan_source
-    state.mapping_id = detail.mapping_id
-    state.role = detail.role
-    state.header_row = detail.header_row
-  }
-  savedPlans[id] = JSON.stringify(detail.plan)
-}
-
 async function confirmPlan(): Promise<void> {
   if (!canConfirm.value) return
 
-  await flushSave()
-  if (hasSaveError()) return
-  if (dirtyIds().length) await flushSave()
-  if (hasSaveError() || dirtyIds().length) return
+  if (!await flush()) return
+  if (dirtyIds().length) {
+    if (!await flush()) return
+  }
+  if (dirtyIds().length) return
 
   confirmPending.value = true
   errorsBySheet.value = {}
@@ -302,11 +223,8 @@ function retryPlan(): void {
 const { cancel } = useImportActions(() => props.importId, () => props.fileName ?? '')
 
 onBeforeUnmount(() => {
-  if (timer) {
-    clearTimeout(timer)
-    timer = undefined
-  }
-  if (!confirmed && dirtyIds().length) void flushSave()
+  if (!confirmed && dirtyIds().length) void flush()
+  dispose()
 })
 </script>
 
@@ -442,7 +360,7 @@ onBeforeUnmount(() => {
             size="xs"
             icon="i-lucide-refresh-cw"
             label="Retry save"
-            @click="flushSave()"
+            @click="retry()"
           />
         </template>
 
