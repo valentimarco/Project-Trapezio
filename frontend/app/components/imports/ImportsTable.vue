@@ -5,13 +5,17 @@ import { importProgress } from '~/utils/importFilters'
 import type { ImportListItem } from '~/types'
 
 /**
- * The imports list body (wireframe *Imports · list + upload*): the table
- * with the row menu, and the Cancel / Delete mutations behind it. Row
- * click opens the flow; the status badge follows the design's status →
- * color map and the progress column comes from `importProgress`.
+ * The imports list body (wireframe *Imports · list + upload*): the shared
+ * `DataTable` with the row menu, and the Cancel / Delete mutations behind
+ * it. Row click opens the flow; the status badge follows the design's
+ * status → color map and the progress column comes from `importProgress`.
+ *
+ * Default order is the last update, newest first. Every column is sortable
+ * client-side over the loaded page (the API has no `sort` parameter).
  */
 defineProps<{
   items: ImportListItem[]
+  loading?: boolean
 }>()
 
 const UBadge = resolveComponent('UBadge')
@@ -56,6 +60,8 @@ function rowMenu(row: { original: ImportListItem }): DropdownMenuItem[] {
   return menu
 }
 
+const DEFAULT_SORT = { id: 'updated_at', desc: true }
+
 const columns: TableColumn<ImportListItem>[] = [
   { accessorKey: 'file_name', header: 'File' },
   {
@@ -74,6 +80,7 @@ const columns: TableColumn<ImportListItem>[] = [
   },
   {
     id: 'progress',
+    accessorFn: row => importProgress(row).value ?? null,
     header: 'Progress',
     cell: ({ row }) => {
       const p = importProgress(row.original)
@@ -96,6 +103,7 @@ const columns: TableColumn<ImportListItem>[] = [
   },
   {
     id: 'actions',
+    enableSorting: false,
     cell: ({ row }) => h(UDropdownMenu, {
       items: rowMenu(row),
       content: { align: 'end' },
@@ -112,9 +120,16 @@ const columns: TableColumn<ImportListItem>[] = [
 </script>
 
 <template>
-  <UTable
+  <DataTable
     :data="items"
     :columns="columns"
-    @select="(_e, row) => open(row.original)"
-  />
+    :loading="loading"
+    :default-sort="DEFAULT_SORT"
+    row-key="id"
+    @row-click="open"
+  >
+    <template #empty>
+      <slot name="empty">No imports in this view. Use Import to add a workbook.</slot>
+    </template>
+  </DataTable>
 </template>

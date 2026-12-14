@@ -7,9 +7,9 @@ import { qk } from '~/utils/queryKeys'
 import type { ImportList } from '~/types'
 
 /**
- * The Imports page (wireframe *Imports · list + upload*): the dropzone is
- * the entry point (no "New import" button), the tabs filter the list and
- * live in the route query so a reload keeps them, and the table is the
+ * The Imports page (wireframe *Imports · list + upload*): the header's
+ * Import button opens a modal with the dropzone, the tabs filter the list
+ * and live in the route query so a reload keeps them, and the table is the
  * real `GET /imports`. The list key sits under `qk.imports.all`, so every
  * `gyver_stage` event refreshes the rows.
  */
@@ -77,6 +77,7 @@ const { data: needsYou } = useQuery({
 
 const items = computed(() => data.value?.items ?? [])
 const total = computed(() => data.value?.total ?? 0)
+const importOpen = ref(false)
 
 const tabs = computed<TabsItem[]>(() => [
   { label: 'All', value: 'all' },
@@ -94,10 +95,11 @@ const tabs = computed<TabsItem[]>(() => [
 <template>
   <UDashboardPanel id="imports">
     <template #header>
-      <PageHeader title="Imports" />
-      <div class="px-4 pt-4 sm:px-6">
-        <UploadZone />
-      </div>
+      <PageHeader title="Imports" class="[&_[data-slot=center]]:flex [&_[data-slot=center]]:flex-1">
+        <div class="ms-auto">
+          <UButton icon="i-lucide-upload" label="Import" @click="importOpen = true" />
+        </div>
+      </PageHeader>
       <UDashboardToolbar>
         <UTabs v-model="activeTab" :items="tabs" :content="false" class="w-full" />
       </UDashboardToolbar>
@@ -124,11 +126,11 @@ const tabs = computed<TabsItem[]>(() => [
       </UAlert>
 
       <template v-else>
-        <ImportsTable
-          :items="items"
-          :loading="isPending"
-          empty="No imports in this view — drop a workbook above to create one."
-        />
+        <ImportsTable :items="items" :loading="isPending">
+          <template #empty>
+            No imports in this view. Use Import to add a workbook.
+          </template>
+        </ImportsTable>
         <div v-if="total > PAGE_SIZE" class="flex justify-center">
           <UPagination
             v-model:page="activePage"
@@ -141,4 +143,10 @@ const tabs = computed<TabsItem[]>(() => [
       </template>
     </template>
   </UDashboardPanel>
+
+  <UModal v-model:open="importOpen" title="Import a workbook">
+    <template #body>
+      <UploadZone @accepted="importOpen = false" />
+    </template>
+  </UModal>
 </template>

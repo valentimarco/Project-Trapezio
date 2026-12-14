@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { UploadState } from '~/composables/useUpload'
+import { uploadRejection, type UploadState } from '~/composables/useUpload'
 
 /**
  * The dropzone and the live upload rows (wireframe *Imports · list +
@@ -9,7 +9,14 @@ import type { UploadState } from '~/composables/useUpload'
  * never starts a request: it appears as an error row with the backend's
  * own hint. A duplicate lands as a warning with the link to the import
  * that already exists.
+ *
+ * `accepted` fires as soon as a supported workbook is picked, so the
+ * modal that hosts the zone can close while the upload continues.
  */
+const emit = defineEmits<{
+  accepted: [file: File]
+}>()
+
 const { uploads, start, pause, resume, cancel } = useUpload()
 
 /** Cleared right after every pick: the rows below are the state, not the input. */
@@ -18,7 +25,10 @@ const picked = ref<File | undefined>(undefined)
 function onPick(value: unknown): void {
   picked.value = undefined
   const file = Array.isArray(value) ? value[0] : value
-  if (file instanceof File) start(file)
+  if (file instanceof File) {
+    start(file)
+    if (uploadRejection(file) === null) emit('accepted', file)
+  }
 }
 
 /** Files the zone's `accept` already refused: same error rows, still with the specific message. */

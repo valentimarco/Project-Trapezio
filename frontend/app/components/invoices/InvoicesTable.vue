@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { h, resolveComponent } from 'vue'
-import type { TableColumn, TableRow } from '@nuxt/ui'
+import type { TableColumn } from '@nuxt/ui'
 import type { Invoice, InvoiceStatus } from '~/types'
 import { formatDate, formatMoney } from '~/utils/format'
 import { statusColor } from '~/utils/statusColor'
@@ -9,6 +9,8 @@ import { statusColor } from '~/utils/statusColor'
  * The invoice list table (wireframe *Invoices · list*). Every value is the
  * backend's: money and dates are formatted, never derived. Rows link to the
  * editor; a row click and Enter on the client link both open `/invoices/{id}`.
+ * Built on `DataTable`, so every column sorts client-side over the loaded
+ * page (the API has no `sort` parameter).
  *
  * Fields the real backend may omit in its old shape (`missing`, `delivery`,
  * `overdue`) degrade to `—` instead of crashing.
@@ -91,12 +93,14 @@ function statusCell(invoice: Invoice) {
   ])
 }
 
-function open(invoice: Invoice): void {
-  void navigateTo(`/invoices/${invoice.id}`)
+/** The numeric value behind a money string, used only for sorting. */
+function totalSortValue(invoice: Invoice): number | null {
+  const value = Number(invoice.total)
+  return Number.isFinite(value) ? value : null
 }
 
-function onSelect(_event: Event, row: TableRow<Invoice>): void {
-  open(row.original)
+function open(invoice: Invoice): void {
+  void navigateTo(`/invoices/${invoice.id}`)
 }
 
 const columns: TableColumn<Invoice>[] = [
@@ -115,31 +119,37 @@ const columns: TableColumn<Invoice>[] = [
   },
   {
     id: 'billing_date',
+    accessorFn: invoice => invoice.billing_date ?? invoice.period_start ?? null,
     header: 'Billing date',
     cell: ({ row }) => billingDate(row.original),
   },
   {
     id: 'total',
+    accessorFn: totalSortValue,
     header: 'Total',
     cell: ({ row }) => totalCell(row.original),
   },
   {
     id: 'due_date',
+    accessorFn: invoice => invoice.due_date ?? null,
     header: 'Due',
     cell: ({ row }) => formatDate(row.original.due_date),
   },
   {
     id: 'missing',
+    accessorFn: invoice => invoice.missing?.length ?? 0,
     header: 'Missing',
     cell: ({ row }) => missingCell(row.original),
   },
   {
     id: 'delivery',
+    accessorFn: invoice => invoice.delivery?.status ?? null,
     header: 'Delivery',
     cell: ({ row }) => deliveryCell(row.original),
   },
   {
     id: 'status',
+    accessorFn: invoice => invoice.status ?? null,
     header: 'Status',
     cell: ({ row }) => statusCell(row.original),
   },
@@ -147,16 +157,11 @@ const columns: TableColumn<Invoice>[] = [
 </script>
 
 <template>
-  <UTable
+  <DataTable
     :data="items"
     :columns="columns"
-    :loading="loading && items.length === 0"
-    @select="onSelect"
-  >
-    <template #loading>
-      <div class="flex flex-col gap-2 py-2">
-        <USkeleton v-for="n in 6" :key="n" class="h-8 w-full" />
-      </div>
-    </template>
-  </UTable>
+    :loading="loading"
+    row-key="id"
+    @row-click="open"
+  />
 </template>
