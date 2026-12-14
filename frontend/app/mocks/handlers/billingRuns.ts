@@ -24,49 +24,73 @@ import { corsHeaders, errorJson, intParam, preflight } from './passthrough'
  * complete that run early.
  */
 
+/**
+ * Per-run tokens: only the timers of the latest queued run for an id act;
+ * with the epoch check they make every pre-reset timer inert. Module-level
+ * because the browser page can be reloaded: the scripted lifecycle of a run
+ * the previous page left queued/running is re-armed by `resumeBillingRun`.
+ */
+const runTokens = new Map<string, number>()
+let runTokenSeq = 0
+
+/** The 800 ms state swap: queued → running, for this run in this epoch only. */
+function startRun(deps: MockDeps, runId: string, token: number, epoch: number): void {
+  if (currentEpoch() !== epoch) return
+  if (runTokens.get(runId) !== token) return
+  const db = deps.db()
+  const index = db.runs.findIndex(r => r.id === runId && r.status === 'queued')
+  if (index === -1) return
+  db.runs[index] = { ...run2Running, id: runId }
+  saveDb(db)
+}
+
+/** The 2 s completion: the canned counts, the run's pre-written invoices, the notification and the changed events — once. */
+function completeRun(deps: MockDeps, runId: string, token: number, epoch: number): void {
+  if (currentEpoch() !== epoch) return
+  if (runTokens.get(runId) !== token) return
+  const db = deps.db()
+  const index = db.runs.findIndex(r => r.id === runId && r.status === 'running')
+  if (index === -1) return
+  const completed = { ...run2Completed, id: runId }
+  db.runs[index] = completed
+  for (const scenario of runCreatedScenarios) {
+    if (db.scenarios[scenario.current.id] === undefined) db.scenarios[scenario.current.id] = structuredClone(scenario)
+  }
+  saveDb(db)
+  mockEmit(notificationEvent('billing_run_completed', 'Billing run done: 2 new, 2 blocked, 3 ready', {
+    billing_run_id: completed.id,
+    trigger: completed.trigger,
+    counts: completed.counts,
+    error: null,
+  }))
+  mockEmit(changedEvent('invoices'))
+  mockEmit(changedEvent('dashboard'))
+  mockEmit(changedEvent('billing_runs'))
+}
+
+/** Arms the scripted 800 ms / 2 s lifecycle for one run (a POST, or the resume after a reload). */
+function scheduleReplay(deps: MockDeps, runId: string): void {
+  const token = ++runTokenSeq
+  runTokens.set(runId, token)
+  const epoch = currentEpoch()
+  setTimeout(() => startRun(deps, runId, token, epoch), 800)
+  setTimeout(() => completeRun(deps, runId, token, epoch), 2000)
+}
+
+/**
+ * Re-arms a run the previous page left queued or running. The mock's timers
+ * live in the page, so a reload would otherwise leave the persisted run
+ * queued forever; the fresh page continues the same canned replay (the 800 ms
+ * start no-ops when the run is already running). Called once when the browser
+ * worker is built, never by the handlers, so Node tests keep their own timers.
+ */
+export function resumeBillingRun(deps: MockDeps): void {
+  const live = deps.db().runs.find(r => r.status === 'queued' || r.status === 'running')
+  if (!live) return
+  scheduleReplay(deps, live.id)
+}
+
 export function createBillingRunsHandlers(deps: MockDeps): HttpHandler[] {
-  /**
-   * Per-run tokens: only the timers of the latest queued run for an id
-   * act; with the epoch check they make every pre-reset timer inert.
-   */
-  const runTokens = new Map<string, number>()
-  let runTokenSeq = 0
-
-  /** The 800 ms state swap: queued → running, for this run in this epoch only. */
-  function startRun(runId: string, token: number, epoch: number): void {
-    if (currentEpoch() !== epoch) return
-    if (runTokens.get(runId) !== token) return
-    const db = deps.db()
-    const index = db.runs.findIndex(r => r.id === runId && r.status === 'queued')
-    if (index === -1) return
-    db.runs[index] = { ...run2Running, id: runId }
-    saveDb(db)
-  }
-
-  /** The 2 s completion: the canned counts, the run's pre-written invoices, the notification and the changed events — once. */
-  function completeRun(runId: string, token: number, epoch: number): void {
-    if (currentEpoch() !== epoch) return
-    if (runTokens.get(runId) !== token) return
-    const db = deps.db()
-    const index = db.runs.findIndex(r => r.id === runId && r.status === 'running')
-    if (index === -1) return
-    const completed = { ...run2Completed, id: runId }
-    db.runs[index] = completed
-    for (const scenario of runCreatedScenarios) {
-      if (db.scenarios[scenario.current.id] === undefined) db.scenarios[scenario.current.id] = structuredClone(scenario)
-    }
-    saveDb(db)
-    mockEmit(notificationEvent('billing_run_completed', 'Billing run done: 2 new, 2 blocked, 3 ready', {
-      billing_run_id: completed.id,
-      trigger: completed.trigger,
-      counts: completed.counts,
-      error: null,
-    }))
-    mockEmit(changedEvent('invoices'))
-    mockEmit(changedEvent('dashboard'))
-    mockEmit(changedEvent('billing_runs'))
-  }
-
   return [
     http.get('*/billing-runs', ({ request }) => {
       const db = deps.db()
@@ -100,11 +124,7 @@ export function createBillingRunsHandlers(deps: MockDeps): HttpHandler[] {
       saveDb(db)
 
       const runId = queued.id
-      const token = ++runTokenSeq
-      runTokens.set(runId, token)
-      const epoch = currentEpoch()
-      setTimeout(() => startRun(runId, token, epoch), 800)
-      setTimeout(() => completeRun(runId, token, epoch), 2000)
+      scheduleReplay(deps, runId)
 
       return HttpResponse.json(queued, { status: 202, headers: corsHeaders(request) })
     }),

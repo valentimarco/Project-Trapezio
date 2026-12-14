@@ -21,8 +21,9 @@ export default defineNuxtPlugin({
     // arrives parsed as a boolean. One normalization covers both.
     if (String(config.public.mockBilling) !== 'true') return
 
-    const { worker } = await import('~/mocks/browser')
+    const { createMockWorker } = await import('~/mocks/browser')
     try {
+      const worker = await createMockWorker(config.public.apiUrl)
       await worker.start({ onUnhandledFrame: 'bypass', quiet: true })
     } catch (error) {
       // No service workers here (insecure context, blocked): run without
