@@ -2,6 +2,7 @@
 import { h, resolveComponent } from 'vue'
 import type { TableColumn } from '@nuxt/ui'
 import type { ImportJob } from '~/types'
+import { plural } from '~/utils/format'
 import { entityLinks, hasReport, importReport, reasonCode, reportTotals } from '~/utils/report'
 
 /**
@@ -39,15 +40,15 @@ const topAlert = computed(() => {
         color: 'success' as const,
         icon: TOP_ICONS.completed,
         title: 'Import completed',
-        description: `${written} records written`,
+        description: `${plural(written, 'record')} written`,
       }
     }
     case 'cancelled': {
       const parts: string[] = []
       const kept = report.value.counts?.committed_records
       const dropped = report.value.counts?.dropped_records
-      if (kept !== undefined) parts.push(`${kept} records kept`)
-      if (dropped !== undefined) parts.push(`${dropped} records dropped`)
+      if (kept !== undefined) parts.push(`${plural(kept, 'record')} kept`)
+      if (dropped !== undefined) parts.push(`${plural(dropped, 'record')} dropped`)
       return {
         color: 'neutral' as const,
         icon: TOP_ICONS.cancelled,
@@ -194,7 +195,7 @@ const failedColumns: TableColumn<FailedRow>[] = [
         <div class="space-y-3">
           <div v-for="line in entityLines" :key="line.kind" class="space-y-1">
             <p class="text-sm font-medium">
-              {{ line.count }} {{ line.count === 1 ? line.singular : line.plural }}
+              {{ plural(line.count, line.singular, line.plural) }}
             </p>
             <div v-if="line.links.length" class="flex flex-wrap gap-x-4 gap-y-1">
               <ULink

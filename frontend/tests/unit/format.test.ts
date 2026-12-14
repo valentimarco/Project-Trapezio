@@ -1,8 +1,15 @@
 import { describe, expect, it } from 'vitest'
-import { formatBytes, formatDate, formatDateTime, formatMoney, formatPercent, normalizeDecimalInput } from '../../app/utils/format'
+import { formatBytes, formatDate, formatDateTime, formatMoney, formatPercent, normalizeDecimalInput, plural } from '../../app/utils/format'
 import { statusColor } from '../../app/utils/statusColor'
 
 describe('format', () => {
+  it('plural counts nouns', () => {
+    expect(plural(0, 'record')).toBe('0 records')
+    expect(plural(1, 'record')).toBe('1 record')
+    expect(plural(2, 'record')).toBe('2 records')
+    expect(plural(2, 'address', 'addresses')).toBe('2 addresses')
+  })
+
   it('money', () => {
     expect(formatMoney('35000.00')).toBe('€ 35.000,00'); expect(formatMoney('5.50')).toBe('€ 5,50')
     expect(formatMoney('1234567.89')).toBe('€ 1.234.567,89'); expect(formatMoney(null)).toBe('—')

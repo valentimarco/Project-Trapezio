@@ -90,6 +90,11 @@ export function formatBytes(n: number): string {
   return `${value.toFixed(1)} ${units[unit]}`
 }
 
+/** `"1 record"`, `"2 records"`; an optional irregular plural is accepted. */
+export function plural(n: number, singular: string, pluralForm = `${singular}s`): string {
+  return `${n} ${n === 1 ? singular : pluralForm}`
+}
+
 /**
  * Normalizes what a person typed into a money/percent field into the API's
  * decimal-string format: `"€ 35.000"` → `"35000.00"`, `" 15,5 "` → `"15.50"`.
