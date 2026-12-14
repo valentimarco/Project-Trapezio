@@ -91,12 +91,23 @@ async function processImport(apiUrl: string, fetchFn: typeof fetch, importId: st
     }
 
     // Overlay entries: a full Client copy from the real response, with the
-    // import marked as its creator. A client that cannot be fetched is
-    // skipped (no name is invented) — the notification still carries its id.
+    // import marked as its creator. In the browser this body comes back
+    // through the worker, already DECORATED — the decoration fields are
+    // stripped so a decorated body can never freeze them in the overlay:
+    // db.rules owns them, the overlay owns only created_by_import_id.
+    // A client that cannot be fetched is skipped (no name is invented) —
+    // the notification still carries its id.
     for (const id of clientIds) {
       const client = await fetchJson(fetchFn, `${apiUrl}/clients/${id}`)
       if (client && typeof client.id === 'string' && typeof client.name === 'string') {
-        db.clients[id] = { ...db.clients[id], ...client, created_by_import_id: importId } as unknown as Client
+        const { rules_configured, template_id, created_by_import_id, ...realFields } = client
+        const existing = db.clients[id]
+        db.clients[id] = {
+          ...realFields,
+          rules_configured: existing?.rules_configured ?? false,
+          template_id: existing?.template_id ?? null,
+          created_by_import_id: importId,
+        } as unknown as Client
       }
     }
 

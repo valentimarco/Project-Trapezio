@@ -38,7 +38,11 @@ const fakeReal = async (req: Request): Promise<Response> => {
   const url = new URL(req.url)
   calls.push({ method: req.method, path: url.pathname })
   const value = realMap[url.pathname]
-  if (typeof value === 'function') return json((value as (u: URL) => unknown)(url))
+  if (typeof value === 'function') {
+    const served = (value as (u: URL) => unknown)(url)
+    // A function may serve a full Response (a real status with a body) or a JSON body (200).
+    return served instanceof Response ? served : json(served)
+  }
   if (value === undefined) return json({ error: { code: 'not_found', message: `no real handler for ${req.method} ${url.pathname}` } }, 404)
   return json(value)
 }
@@ -236,6 +240,63 @@ describe('passthrough handlers', () => {
     expect(testDb().notifications[0]!.read_at).toBeTruthy()
     expect(calls.filter(c => c.method === 'POST' && c.path === '/notifications/r1/read')).toHaveLength(1)
     expect(calls.filter(c => c.method === 'POST' && c.path === '/notifications/r2/read')).toHaveLength(1)
+  })
+
+  it('relayed real responses keep status and body and gain the CORS the app needs', async () => {
+    // The app calls the API cross-origin: a real response handed to the
+    // worker's respondWith goes through the Fetch spec's CORS check, and
+    // the raw fetch's headers never expose Access-Control-Allow-Origin to
+    // the page — so the relay must rebuild the response with CORS itself.
+    const origin = { origin: 'http://localhost:3000' }
+
+    // a relayed real 404
+    const notFound = await fetch(`${API}/clients/zzz`, { headers: origin })
+    expect(notFound.status).toBe(404)
+    expect(notFound.headers.get('access-control-allow-origin')).toBe('http://localhost:3000')
+    expect(((await notFound.json()) as { error: { code: string } }).error.code).toBe('not_found')
+
+    // a relayed real 409 with its error body intact
+    real({ '/clients/r409': () => json({ error: { code: 'in_use', message: 'referenced', details: [{ resource: 'placements', count: 2 }] } }, 409) })
+    const refused = await fetch(`${API}/clients/r409`, { method: 'DELETE', headers: origin })
+    expect(refused.status).toBe(409)
+    expect(refused.headers.get('access-control-allow-origin')).toBe('http://localhost:3000')
+    expect(await refused.json()).toEqual({ error: { code: 'in_use', message: 'referenced', details: [{ resource: 'placements', count: 2 }] } })
+
+    // a relayed real 204 without a body (a successful DELETE, a marked read)
+    real({ '/clients/r204': () => new Response(null, { status: 204 }) })
+    const deleted = await fetch(`${API}/clients/r204`, { method: 'DELETE', headers: origin })
+    expect(deleted.status).toBe(204)
+    expect(deleted.headers.get('access-control-allow-origin')).toBe('http://localhost:3000')
+    expect(await deleted.text()).toBe('')
+
+    real({ '/notifications/r204/read': () => new Response(null, { status: 204 }) })
+    const read = await fetch(`${API}/notifications/r204/read`, { method: 'POST', headers: origin })
+    expect(read.status).toBe(204)
+    expect(read.headers.get('access-control-allow-origin')).toBe('http://localhost:3000')
+  })
+
+  it('a rules save flips a real client the bridge has an overlay for (db.rules is the source of truth)', async () => {
+    // The bridge created an overlay for RC1 in bridge.test's flow; here the
+    // same situation is staged directly: overlay present, no rules entry.
+    testDb().clients['rc-ov'] = { id: 'rc-ov', name: 'Real Co', fee_percentage: '15.00', billing_config: {}, rules_configured: false, template_id: 'tpl-stale', created_by_import_id: 'imp-x', created_at: t, updated_at: t }
+    real({
+      '/clients': { items: [{ id: 'rc-ov', name: 'Real Co', fee_percentage: '15.00', billing_config: {}, created_at: t, updated_at: t }], total: 1 },
+      '/clients/rc-ov': { id: 'rc-ov', name: 'Real Co', fee_percentage: '15.00', billing_config: {}, created_at: t, updated_at: t },
+    })
+
+    let body = await (await fetch(`${API}/clients/rc-ov`)).json() as Record<string, unknown>
+    expect(body.rules_configured).toBe(false) // no rules entry yet, whatever the overlay says
+    expect(body.template_id).toBeNull() // the overlay's stale 'tpl-stale' is not consulted
+
+    testDb().rules['rc-ov'] = { client_id: 'rc-ov', configured: true, template_id: 'tpl-9', rules: [], updated_at: t }
+    body = await (await fetch(`${API}/clients/rc-ov`)).json() as Record<string, unknown>
+    expect(body).toMatchObject({ rules_configured: true, template_id: 'tpl-9', created_by_import_id: 'imp-x' })
+
+    let missing = await (await fetch(`${API}/clients?rules_missing=true&limit=50&offset=0`)).json() as { total: number }
+    expect(missing.total).toBe(1) // Acme only: rc-ov is configured now
+    testDb().rules['rc-ov']!.configured = false
+    missing = await (await fetch(`${API}/clients?rules_missing=true&limit=50&offset=0`)).json() as { total: number }
+    expect(missing.total).toBe(2) // and it drops out again when the rules say so
   })
 
   it('placement names are joined once per id and cached', async () => {

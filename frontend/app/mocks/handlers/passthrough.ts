@@ -85,19 +85,40 @@ function errorJson(request: Request, status: number, code: string, message: stri
 }
 
 /**
- * Adds the billing contract's three fields to a real client, from the
- * mock's own store keyed by the real client id (default: nothing
- * configured — the design's "decorate without logic").
+ * Adds the billing contract's three fields, each from its single source
+ * of truth: `db.rules[id]` owns `rules_configured` and `template_id` (a
+ * rules save is the only thing that flips them, so a copied response
+ * body — which the worker may already have decorated — must never freeze
+ * them), with the fixture entries as the default for fixture ids; the
+ * overlay (`db.clients[id]`, lazily written by the bridge) owns only
+ * `created_by_import_id`.
  */
 function decorate(c: UndecoratedClient, db: MockDb): Client {
-  const overlay = db.clients[c.id]
   const rules = db.rules[c.id]
+  const fixtureDefaults = FIXTURE_IDS.has(c.id) ? db.clients[c.id] : undefined
   return {
     ...c,
-    rules_configured: overlay?.rules_configured ?? rules?.configured ?? false,
-    template_id: overlay?.template_id ?? rules?.template_id ?? null,
-    created_by_import_id: overlay?.created_by_import_id ?? null,
+    rules_configured: rules?.configured ?? fixtureDefaults?.rules_configured ?? false,
+    template_id: rules?.template_id ?? fixtureDefaults?.template_id ?? null,
+    created_by_import_id: db.clients[c.id]?.created_by_import_id ?? null,
   }
+}
+
+/**
+ * Hands a real response back to the app. The raw `fetch(bypass(...))`
+ * response is CORS-filtered — its headers never expose
+ * `Access-Control-Allow-Origin` to the page — and a response the worker
+ * re-serves goes through the Fetch spec's CORS check, so returning it
+ * as-is would surface as `TypeError: Failed to fetch` in the app. This
+ * rebuilds it with the readable headers it has plus the CORS the mock
+ * must add itself (status, statusText and body are preserved; a 204
+ * must be built without a body).
+ */
+function relay(res: Response, request: Request): Response {
+  const headers = new Headers()
+  for (const [name, value] of res.headers) headers.set(name, value)
+  for (const [name, value] of Object.entries(corsHeaders(request))) headers.set(name, value)
+  return new Response(res.status === 204 ? null : res.body, { status: res.status, statusText: res.statusText, headers })
 }
 
 /** The fixture clients as the list shows them, filtered the way the real API filters. */
@@ -216,7 +237,7 @@ export function createPassthroughHandlers(deps: PassthroughDeps): HttpHandler[] 
       // rules_missing is decided by the decoration, so every real page must be seen first.
       if (url.searchParams.get('rules_missing') === 'true') {
         const real = await fetchAllRealClients(deps, url.origin, q)
-        if (real instanceof Response) return real
+        if (real instanceof Response) return relay(real, request)
         const merged = [
           ...fixtureView(db, q, true),
           ...real.map(c => decorate(c, db)).filter(c => !c.rules_configured),
@@ -229,7 +250,7 @@ export function createPassthroughHandlers(deps: PassthroughDeps): HttpHandler[] 
       realUrl.searchParams.delete('rules_missing')
       realUrl.searchParams.set('offset', String(Math.max(0, offset - fixtures.length)))
       const res = await realRes(deps, new Request(realUrl.toString()))
-      if (res && !res.ok) return res
+      if (res && !res.ok) return relay(res, request)
       const body = (res ? await res.json() : { items: [] }) as { items?: UndecoratedClient[]; total?: number }
       const realItems = (body.items ?? []).map(c => decorate(c, db))
       const head = fixtures.slice(offset, offset + limit)
@@ -247,17 +268,18 @@ export function createPassthroughHandlers(deps: PassthroughDeps): HttpHandler[] 
       const db = deps.db()
       const id = String(params.id ?? '')
 
-      // A fixture id: served from the db, exactly as the seed (or a PUT) left it.
+      // A fixture id: served from the db, decorated so a rules save
+      // (db.rules) is reflected here too.
       if (FIXTURE_IDS.has(id)) {
         const entry = db.clients[id]
         if (!entry) return errorJson(request, 404, 'not_found', 'Client not found')
-        return HttpResponse.json(entry, { headers: corsHeaders(request) })
+        return HttpResponse.json(decorate(entry, db), { headers: corsHeaders(request) })
       }
 
       const res = await realRes(deps, request)
       // An unreachable real API fails the request the way the backend itself would.
       if (!res) return HttpResponse.error()
-      if (!res.ok) return res
+      if (!res.ok) return relay(res, request)
       return HttpResponse.json(decorate(await res.json() as UndecoratedClient, db), { headers: corsHeaders(request) })
     }),
 
@@ -279,13 +301,13 @@ export function createPassthroughHandlers(deps: PassthroughDeps): HttpHandler[] 
         if (input.billing_config !== undefined) entry.billing_config = input.billing_config
         entry.updated_at = nowIso()
         saveDb(db)
-        return HttpResponse.json(entry, { headers: corsHeaders(request) })
+        return HttpResponse.json(decorate(entry, db), { headers: corsHeaders(request) })
       }
 
       // A real id: the editable fields belong to the real API (body forwarded untouched).
       const res = await realRes(deps, request)
       if (!res) return HttpResponse.error()
-      if (!res.ok) return res
+      if (!res.ok) return relay(res, request)
       const body = await res.json() as UndecoratedClient
       names.delete(`clients/${id}`) // a rename invalidates the placements join
       return HttpResponse.json(decorate(body, db), { headers: corsHeaders(request) })
@@ -311,7 +333,7 @@ export function createPassthroughHandlers(deps: PassthroughDeps): HttpHandler[] 
         }
         names.delete(`clients/${id}`)
       }
-      return res
+      return relay(res, request)
     }),
 
     // ----------------------------------------------------------- placements
@@ -320,7 +342,7 @@ export function createPassthroughHandlers(deps: PassthroughDeps): HttpHandler[] 
     http.get('*/placements', async ({ request }) => {
       const res = await realRes(deps, request)
       if (!res) return HttpResponse.error()
-      if (!res.ok) return res
+      if (!res.ok) return relay(res, request)
       const body = await res.json() as { items?: Placement[]; total?: number }
       const origin = new URL(request.url).origin
       const items = await Promise.all((body.items ?? []).map(async p => {
@@ -344,7 +366,7 @@ export function createPassthroughHandlers(deps: PassthroughDeps): HttpHandler[] 
       const offset = intParam(url, 'offset', 0)
 
       const real = await fetchAllRealNotifications(deps, url.origin, unreadOnly)
-      if (real instanceof Response) return real
+      if (real instanceof Response) return relay(real, request)
       const mock = db.notifications.filter(n => !unreadOnly || !n.read_at)
       const merged = [...real, ...mock].sort((a, b) => (a.created_at < b.created_at ? 1 : a.created_at > b.created_at ? -1 : 0))
       return HttpResponse.json({ items: merged.slice(offset, offset + limit), total: merged.length }, { headers: corsHeaders(request) })
@@ -396,7 +418,7 @@ export function createPassthroughHandlers(deps: PassthroughDeps): HttpHandler[] 
       }
       const res = await realRes(deps, request)
       if (!res) return HttpResponse.error()
-      return res
+      return relay(res, request)
     }),
 
     // -------------------------------------------------------------- preflight

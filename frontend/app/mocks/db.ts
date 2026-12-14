@@ -18,11 +18,15 @@ export interface Scenario {
  *
  * `clients` holds one representation: full `Client` objects. The six
  * fixture ids are seeded from `fixtureClients`; a real client gets an
- * entry lazily, and only when decoration must be recorded for it
- * (`rules_configured` from a rules save, `created_by_import_id` from
- * the bridge) — a full copy, with name/fee taken from the real
- * response. A real client without an entry is simply undecorated
- * (not configured, no template, not created by an import).
+ * entry lazily, and only when the bridge must record
+ * `created_by_import_id` for it — a full copy, with name/fee taken from
+ * the real response and the other decoration fields stripped (a body
+ * fetched through the worker is already decorated and must never freeze
+ * them). `db.rules` is the single source of truth for
+ * `rules_configured` and `template_id` (the fixture entries are the
+ * default for fixture ids until a rules save writes an entry); a real
+ * client with neither a rules entry nor an overlay entry is simply
+ * undecorated (not configured, no template, not created by an import).
  */
 export interface MockDb {
   scenarios: Record<string, Scenario>

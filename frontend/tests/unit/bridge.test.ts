@@ -1,10 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
+import type { HttpHandler } from 'msw'
 import { mockEmit, mockNotificationId, startBridge } from '../../app/mocks/bridge'
 import { loadDb, resetDb, testDb } from '../../app/mocks/db'
+import { createPassthroughHandlers } from '../../app/mocks/handlers/passthrough'
 import { useEventsStore } from '../../app/stores/events'
 import type { GyverEvent } from '../../app/utils/eventRouting'
-import type { ImportJob } from '../../app/types'
+import type { ImportJob, RuleSet } from '../../app/types'
 
 const API = 'http://localhost:8080'
 const t = '2026-12-13T10:00:00Z'
@@ -13,6 +15,7 @@ const IMP2 = '0193f100-0000-7000-8000-000000000002'
 const RC1 = '0193f200-0000-7000-8000-000000000001'
 const RC2 = '0193f200-0000-7000-8000-000000000002'
 const RC3 = '0193f200-0000-7000-8000-000000000003'
+const TPL = '00000000-0000-7000-8000-0000000000aa'
 
 /** What the fake "real API" knows: completed imports and the clients they created. */
 let completedImports: { id: string; clients: string[] }[] = [{ id: IMP, clients: [RC1, RC2] }]
@@ -56,7 +59,12 @@ function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
 }
 
-/** The "real API" as a plain fetch stand-in: imports list, import detail, client detail. */
+/** The client body the worker returns in the browser: the bridge's plain fetch is intercepted too, so it sees the DECORATED body. */
+function decoratedClient(id: string): Record<string, unknown> {
+  return { id, name: `Client ${id}`, fee_percentage: '15.00', billing_config: {}, rules_configured: false, template_id: null, created_by_import_id: null, created_at: t, updated_at: t }
+}
+
+/** The "real API" as a plain fetch stand-in: imports list, import detail, client list, (decorated) client detail. */
 const fakeFetch: typeof fetch = async (input) => {
   const url = new URL(typeof input === 'string' ? input : (input as Request).url)
   if (url.pathname === '/imports') return json({ items: completedImports.map(i => ({ id: i.id })), total: completedImports.length })
@@ -65,9 +73,28 @@ const fakeFetch: typeof fetch = async (input) => {
     const known = completedImports.find(i => i.id === imp[1])
     return known ? json(realImport(known.id, known.clients)) : json({ error: { code: 'not_found', message: imp[1] } }, 404)
   }
+  if (url.pathname === '/clients') {
+    return json({ items: [RC1, RC2].map(id => ({ id, name: `Client ${id}`, fee_percentage: '15.00', billing_config: {}, created_at: t, updated_at: t })), total: 2 })
+  }
   const cli = /^\/clients\/([^/]+)$/.exec(url.pathname)
-  if (cli) return json({ id: cli[1], name: `Client ${cli[1]}`, fee_percentage: '15.00', billing_config: {}, created_at: t, updated_at: t })
+  if (cli) return json(decoratedClient(cli[1]))
   return json({ error: { code: 'not_found', message: url.pathname } }, 404)
+}
+
+/**
+ * The pass-through handlers driven through msw's `handler.run()` (see
+ * passthrough.test.ts for why setupServer cannot be used under bun):
+ * lets these tests assert what the app is SERVED after the bridge ran.
+ */
+const handlers: HttpHandler[] = createPassthroughHandlers({ realFetch: fakeFetch as (req: Request) => Promise<Response>, db: testDb })
+
+async function apiFetch(path: string, init?: RequestInit): Promise<Response> {
+  const request = new Request(`${API}${path}`, init)
+  for (const handler of handlers) {
+    const result = await handler.run({ request, requestId: 'bridge-test' })
+    if (result) return result.response
+  }
+  throw new Error(`[bridge.test] no mock handler matched ${request.method} ${request.url}`)
 }
 
 /** A real `completed` notification, as the SSE stream delivers it. */
@@ -165,5 +192,30 @@ describe('clients_created bridge', () => {
     mockEmit(completedEvent(mockNotificationId(), IMP)) // any notification shape: the store side is what may fail
     expect(testDb().notifications.length).toBe(before + 1)
     setActivePinia(createPinia())
+  })
+
+  it('a bridge overlay built from a decorated body never shadows db.rules (the rules save wins)', async () => {
+    // fakeFetch serves client bodies that are already DECORATED — what the
+    // worker returns to the bridge's plain fetch in the browser. The overlay
+    // must not freeze those copied values: db.rules stays the source of truth.
+    await startBridge({ apiUrl: API, fetchFn: fakeFetch })
+
+    // the overlay owns created_by_import_id, on the stored entry and the served client
+    expect(testDb().clients[RC1]!.created_by_import_id).toBe(IMP)
+    let served = await (await apiFetch(`/clients/${RC1}`)).json() as Record<string, unknown>
+    expect(served).toMatchObject({ id: RC1, created_by_import_id: IMP, rules_configured: false, template_id: null })
+
+    // ?rules_missing=true: Acme plus the two unconfigured real clients
+    let missing = await (await apiFetch('/clients?rules_missing=true&limit=50&offset=0')).json() as { total: number }
+    expect(missing.total).toBe(3)
+
+    // a rules save (Task 7's rules PUT) writes db.rules — and only that
+    testDb().rules[RC1] = { client_id: RC1, configured: true, template_id: TPL, rules: [], updated_at: t } satisfies RuleSet
+
+    served = await (await apiFetch(`/clients/${RC1}`)).json() as Record<string, unknown>
+    expect(served).toMatchObject({ id: RC1, rules_configured: true, template_id: TPL, created_by_import_id: IMP })
+
+    missing = await (await apiFetch('/clients?rules_missing=true&limit=50&offset=0')).json() as { total: number }
+    expect(missing.total).toBe(2) // dropped by one
   })
 })
