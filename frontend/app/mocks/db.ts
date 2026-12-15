@@ -100,7 +100,14 @@ export interface MockDeps {
 /** Reads the persisted db; missing, corrupt or version-mismatched storage falls back to a fresh seed. */
 export function loadDb(): MockDb {
   const persisted = readPersisted()
-  if (persisted && persisted.v === DB_VERSION && isMockDb(persisted.db)) return persisted.db
+  if (persisted && persisted.v === DB_VERSION && isMockDb(persisted.db)) {
+    // A template added to the fixtures after this browser saved its db would
+    // never show up without a reset: add the missing seeded ones, keep the rest.
+    for (const template of fixtureTemplates) {
+      if (!(template.id in persisted.db.templates)) persisted.db.templates[template.id] = structuredClone(template)
+    }
+    return persisted.db
+  }
   return createDb(defaultSeed())
 }
 

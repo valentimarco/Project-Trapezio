@@ -117,6 +117,19 @@ describe('mock db', () => {
     expect(db.settings.agency_email).toBe('fatture@agency.example')
   })
 
+  it('loadDb adds a seeded template a saved db does not have yet, keeping the saved ones', () => {
+    const saved = defaultSeed()
+    const [firstId] = Object.keys(saved.templates)
+    const dropped = Object.keys(saved.templates).find(id => id !== firstId)!
+    delete saved.templates[dropped]
+    saved.templates[firstId!]!.name = 'Renamed by the user'
+    localStorage.setItem('gyver.mock.db.v1', JSON.stringify({ v: 2, db: saved }))
+    const db = loadDb()
+    expect(Object.keys(db.templates)).toHaveLength(3)
+    expect(db.templates[dropped]).toBeDefined()
+    expect(db.templates[firstId!]!.name).toBe('Renamed by the user')
+  })
+
   it('loadDb falls back to the default seed on a structurally wrong payload at the current version', () => {
     localStorage.setItem('gyver.mock.db.v1', JSON.stringify({ v: 2, db: { scenarios: {} } }))
     expect(loadDb().settings.agency_email).toBe('fatture@agency.example')
@@ -163,12 +176,12 @@ describe('mock db', () => {
     })
     expect(db.processedImports).toEqual([])
     // Task 7's growth: the six scripted scenarios (Beta's blocked one here),
-    // five configured rule sets (Acme has none), two templates, RUN-1.
+    // five configured rule sets (Acme has none), three templates, RUN-1.
     expect(Object.keys(db.scenarios)).toHaveLength(6)
     expect(db.scenarios[INV_B]!.current).toMatchObject({ status: 'blocked', total: '0.00' })
     expect(Object.keys(db.rules)).toHaveLength(5)
     expect(Object.values(db.rules).every(r => r.configured)).toBe(true)
-    expect(Object.keys(db.templates)).toHaveLength(2)
+    expect(Object.keys(db.templates)).toHaveLength(3)
     expect(db.runs).toHaveLength(1)
     expect(db.runs[0]).toMatchObject({ status: 'completed', trigger: 'import_commit' })
   })

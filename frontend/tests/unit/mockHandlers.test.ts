@@ -344,18 +344,18 @@ describe('billing contract fakes', () => {
 
   it('templates CRUD, in_use guard, catalog and sample preview', async () => {
     const list = await get('/invoice-templates')
-    expect(list.total).toBe(2)
+    expect(list.total).toBe(3)
     expect(list.items.find((t: any) => t.is_default).name).toBe('Standard invoice')
     // delete the default → 409 in_use; delete the unused one → 204
     const deflt = list.items.find((t: any) => t.is_default)!
     const spare = list.items.find((t: any) => !t.is_default)!
     expect((await fetch(`${API}/invoice-templates/${deflt.id}`, { method: 'DELETE' })).status).toBe(409)
     expect((await fetch(`${API}/invoice-templates/${spare.id}`, { method: 'DELETE' })).status).toBe(204)
-    expect((await get('/invoice-templates')).total).toBe(1)
+    expect((await get('/invoice-templates')).total).toBe(2)
     // create → first-is-default is already taken, so is_default stays false
     const created = await (await fetch(`${API}/invoice-templates`, { method: 'POST', headers: CT, body: JSON.stringify({ name: 'Trial', body_html: '<p><span data-field="client.name"></span></p>', fields: [{ key: 'crm_id', label: 'CRM id', input: 'text', required: true }] }) })).json()
     expect(created.is_default).toBe(false)
-    expect((await get('/invoice-templates')).total).toBe(2)
+    expect((await get('/invoice-templates')).total).toBe(3)
     // catalog + sample preview (no invoice_id)
     const catalog = await get('/invoice-templates/catalog')
     expect(catalog.items.some((c: any) => c.key === 'charges' && c.kind === 'block')).toBe(true)
