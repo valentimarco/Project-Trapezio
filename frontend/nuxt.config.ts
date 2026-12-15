@@ -17,9 +17,9 @@ export default defineNuxtConfig({
   nitro: { preset: 'bun' },
 
   runtimeConfig: {
+    posthogKey: '',
     public: {
       apiUrl: 'http://localhost:8080',
-      posthogKey: '',
       posthogHost: 'https://eu.i.posthog.com',
     },
   },

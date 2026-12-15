@@ -1,4 +1,4 @@
-import type { PostHog } from 'posthog-js'
+import type { PostHog, PostHogConfig } from 'posthog-js'
 
 // The active PostHog client, once initialized. Module-level so
 // `tracingHeaders()` works from anywhere (and returns `{}` when
@@ -21,7 +21,7 @@ export function tracingHeaders(): Record<string, string> {
 
 export default defineNuxtPlugin(async () => {
   const config = useRuntimeConfig()
-  const key = config.public.posthogKey
+  const key = config.posthogKey
   let posthog: PostHog | null = null
 
   // No key: stay inert, never load posthog-js.
@@ -30,7 +30,7 @@ export default defineNuxtPlugin(async () => {
     client.init(key, {
       api_host: config.public.posthogHost,
       session_recording: { maskAllInputs: true },
-    })
+    } satisfies PostHogConfig)
     active = client
     posthog = client
   }
