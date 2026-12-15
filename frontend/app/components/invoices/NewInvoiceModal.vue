@@ -1,23 +1,31 @@
 <script setup lang="ts">
 import { useQuery, useQueryCache, type EntryKey } from '@pinia/colada'
+import type { PlacementWithNames } from '~/types'
 import { useEntitySearch, type EntitySearchItem } from '~/composables/useEntitySearch'
 import { ApiError } from '~/utils/apiError'
 import { formatMoney, plural } from '~/utils/format'
 import { qk } from '~/utils/queryKeys'
 
 /**
- * New invoice: pick a client (searched through `GET /clients`, the same lazy
- * approach as the list's filter), the candidates to bill (the client's
- * unbilled placements, through the shared `PlacementPicker`), optionally the
- * monthly subscription when the client has an active one, and the billing
- * date. `POST /invoices` creates the invoice with those lines; it renders
- * with the client's template and shows on its page whatever it still needs.
+ * New invoice in two steps inside one modal. Step 1 picks the client
+ * (searched through `GET /clients`, the same lazy approach as the list's
+ * filter) and the billing date; step 2 picks the candidates to bill (the
+ * client's unbilled placements, through the shared `PlacementPicker`),
+ * optionally includes the monthly subscription, and can link a candidate to
+ * the client by hand through `NewPlacementModal` (the created placement is
+ * refetched into the picker and preselected). `POST /invoices` creates the
+ * invoice with those lines; it renders with the client's template and shows
+ * on its page whatever it still needs.
  */
 const open = defineModel<boolean>('open', { default: false })
 
 const { api, billing, unwrap } = useApi()
 const queryCache = useQueryCache()
 const toast = useToast()
+
+const step = ref<1 | 2>(1)
+const newPlacementOpen = ref(false)
+const picker = ref<{ refetch: () => Promise<unknown> } | null>(null)
 
 const clientSearch = ref('')
 const {
@@ -101,11 +109,14 @@ function setClient(value: unknown): void {
 watch(clientId, () => {
   placementIds.value = []
   includeSubscription.value = false
+  newPlacementOpen.value = false
   errors.value = {}
 })
 
 /** A fresh form whenever the modal closes (the next open starts clean). */
 function reset(): void {
+  step.value = 1
+  newPlacementOpen.value = false
   clientSearch.value = ''
   clientId.value = undefined
   selectedClient.value = null
@@ -120,6 +131,31 @@ watch(open, (isOpen) => {
   if (isOpen) searchClients(clientSearch.value)
   else reset()
 })
+
+function nextStep(): void {
+  if (!clientId.value) {
+    errors.value = { client_id: 'Choose a client' }
+    return
+  }
+  errors.value = {}
+  step.value = 2
+}
+
+function onFormSubmit(): void {
+  if (step.value === 1) {
+    nextStep()
+    return
+  }
+  void submit()
+}
+
+/** A placement created by hand joins the picker and starts selected. */
+function onPlacementCreated(placement: PlacementWithNames): void {
+  void picker.value?.refetch()
+  if (!placementIds.value.includes(placement.id)) {
+    placementIds.value = [...placementIds.value, placement.id]
+  }
+}
 
 async function submit(): Promise<void> {
   if (saving.value) return
@@ -181,75 +217,113 @@ async function submit(): Promise<void> {
     :ui="{ footer: 'justify-end' }"
   >
     <template #body>
-      <UForm :state="form" class="flex flex-col gap-4" @submit="submit">
-        <UFormField label="Client" name="client_id" required :error="errors.client_id">
-          <USelectMenu
-            :model-value="clientId"
-            v-model:search-term="clientSearch"
-            :items="clientOptions"
-            value-key="value"
-            ignore-filter
-            :loading="clientsLoading"
-            placeholder="Search a client"
-            aria-label="Client"
-            class="w-full"
-            @update:model-value="setClient"
-            @update:open="onClientsOpen"
-          />
-          <p v-if="clientsError" class="text-error mt-1 text-xs">
-            {{ clientsError }}
-          </p>
-        </UFormField>
+      <UForm :state="form" class="flex flex-col gap-4" @submit="onFormSubmit">
+        <template v-if="step === 1">
+          <UFormField label="Client" name="client_id" required :error="errors.client_id">
+            <USelectMenu
+              :model-value="clientId"
+              v-model:search-term="clientSearch"
+              :items="clientOptions"
+              value-key="value"
+              ignore-filter
+              :loading="clientsLoading"
+              placeholder="Search a client"
+              aria-label="Client"
+              class="w-full"
+              @update:model-value="setClient"
+              @update:open="onClientsOpen"
+            />
+            <p v-if="clientsError" class="text-error mt-1 text-xs">
+              {{ clientsError }}
+            </p>
+          </UFormField>
 
-        <UFormField
-          v-if="clientId"
-          label="Candidates"
-          name="placement_ids"
-          help="The client's unbilled placements; a candidate without a RAL stays fillable on the invoice."
-          :error="errors.placement_ids"
-        >
-          <PlacementPicker
-            v-model="placementIds"
-            :client-id="clientId ?? null"
-          />
-        </UFormField>
+          <UFormField label="Billing date" name="billing_date" :error="errors.billing_date">
+            <UInput v-model="billingDate" type="date" :disabled="saving" class="w-full" />
+          </UFormField>
+        </template>
 
-        <UFormField
-          v-if="clientId && (activeSubscription || errors.include_subscription)"
-          name="include_subscription"
-          :error="errors.include_subscription"
-        >
-          <UCheckbox
-            v-if="activeSubscription"
-            v-model="includeSubscription"
-            :label="`Include the monthly subscription (${formatMoney(activeSubscription?.amount)})`"
-          />
-        </UFormField>
+        <template v-else>
+          <UFormField
+            label="Candidates"
+            name="placement_ids"
+            help="Active and past placements not yet invoiced"
+            :error="errors.placement_ids"
+          >
+            <div class="flex flex-col gap-3">
+              <PlacementPicker
+                ref="picker"
+                v-model="placementIds"
+                :client-id="clientId ?? null"
+              />
+              <div>
+                <UButton
+                  color="neutral"
+                  variant="outline"
+                  icon="i-lucide-user-plus"
+                  label="Link a candidate to this client"
+                  :disabled="saving"
+                  @click="newPlacementOpen = true"
+                />
+              </div>
+            </div>
+          </UFormField>
 
-        <UFormField label="Billing date" name="billing_date" :error="errors.billing_date">
-          <UInput v-model="billingDate" type="date" :disabled="saving" class="w-full" />
-        </UFormField>
+          <UFormField
+            v-if="activeSubscription || errors.include_subscription"
+            name="include_subscription"
+            :error="errors.include_subscription"
+          >
+            <UCheckbox
+              v-if="activeSubscription"
+              v-model="includeSubscription"
+              :label="`Include the monthly subscription (${formatMoney(activeSubscription?.amount)})`"
+            />
+          </UFormField>
 
-        <button type="submit" class="sr-only" tabindex="-1" aria-hidden="true">
-          {{ submitLabel }}
-        </button>
+          <button type="submit" class="sr-only" tabindex="-1" aria-hidden="true">
+            {{ submitLabel }}
+          </button>
+        </template>
       </UForm>
     </template>
 
     <template #footer>
-      <UButton
-        color="neutral"
-        variant="outline"
-        label="Cancel"
-        :disabled="saving"
-        @click="open = false"
-      />
-      <UButton
-        :label="submitLabel"
-        :loading="saving"
-        :disabled="saving || !clientId"
-        @click="submit"
-      />
+      <template v-if="step === 1">
+        <UButton
+          color="neutral"
+          variant="outline"
+          label="Cancel"
+          :disabled="saving"
+          @click="open = false"
+        />
+        <UButton
+          label="Next"
+          :disabled="!clientId"
+          @click="nextStep"
+        />
+      </template>
+      <template v-else>
+        <UButton
+          color="neutral"
+          variant="outline"
+          label="Back"
+          :disabled="saving"
+          @click="step = 1"
+        />
+        <UButton
+          :label="submitLabel"
+          :loading="saving"
+          :disabled="saving"
+          @click="submit"
+        />
+      </template>
     </template>
   </UModal>
+
+  <NewPlacementModal
+    v-model:open="newPlacementOpen"
+    :client-id="clientId"
+    @created="onPlacementCreated"
+  />
 </template>

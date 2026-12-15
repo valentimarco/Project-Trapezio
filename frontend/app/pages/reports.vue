@@ -45,7 +45,7 @@ const tabs: TabsItem[] = [
 <template>
   <UDashboardPanel id="data">
     <template #header>
-      <PageHeader title="Data" />
+      <PageHeader title="Reports" />
       <ListToolbar>
         <template #left>
           <UTabs v-model="activeTab" :items="tabs" :content="false" />

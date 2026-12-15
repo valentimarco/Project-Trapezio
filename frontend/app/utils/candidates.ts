@@ -28,7 +28,7 @@ export function editLoadOutcome(error: unknown): EditLoadOutcome | null {
 }
 
 /**
- * A candidate the import flow would flag: no first name, last name or role.
+ * A candidate the import flow would flag: no first name, last name or main role.
  * The list API has no filter for it, so the candidates page applies this to
  * the loaded page only.
  */
@@ -40,7 +40,7 @@ export function isIncompleteCandidate(
 }
 
 /**
- * A candidate without a role: it cannot be matched to a billing rule, so the
+ * A candidate without a main role: it cannot be matched to a billing rule, so the
  * list flags it. A blank or whitespace-only role counts as none.
  */
 export function hasNoRole(candidate: { role?: string | null }): boolean {

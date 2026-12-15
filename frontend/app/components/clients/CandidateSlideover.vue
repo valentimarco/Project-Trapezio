@@ -168,7 +168,7 @@ async function remove(): Promise<void> {
           <UFormField label="Nationality" name="nationality" :error="errors.nationality">
             <UInput v-model="form.nationality" maxlength="100" class="w-full" />
           </UFormField>
-          <UFormField label="Role" name="role" :error="errors.role">
+          <UFormField label="Main role" name="role" :error="errors.role">
             <UInput v-model="form.role" maxlength="200" class="w-full" />
           </UFormField>
         </div>

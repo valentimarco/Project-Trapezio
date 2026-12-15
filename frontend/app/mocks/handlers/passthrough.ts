@@ -3,6 +3,7 @@ import type { HttpHandler } from 'msw'
 import { saveDb } from '../db'
 import type { MockDb } from '../db'
 import { fixtureClients } from '../fixtures/clients'
+import { moneyToCents } from '../manualInvoice'
 import type { Client, Notification, Placement, PlacementWithNames } from '~/types'
 
 /** Everything the pass-through handlers need from the outside world. */
@@ -204,7 +205,11 @@ async function fetchAllRealNotifications(deps: PassthroughDeps, origin: string, 
  * at all, the client and notification handlers still serve their mock
  * data (the billing screens must work before the backend exists),
  * while placements — a purely real resource — fail like the backend
- * fails.
+ * fails. Placement creation adds the billing contract's required role:
+ * the real backend does not know roles yet, so the mock validates the
+ * body, checks duplicate roles per client and candidate, forwards the
+ * rest to the real `POST /placements`, and stores the role in the
+ * `db.placementRoles` overlay.
  *
  * The `OPTIONS` preflights are answered here for these paths only:
  * relaying them would send them to the real API (whose CORS allows
@@ -214,12 +219,15 @@ async function fetchAllRealNotifications(deps: PassthroughDeps, origin: string, 
 export function createPassthroughHandlers(deps: PassthroughDeps): HttpHandler[] {
   /** Placement join names, cached per `{kind}/{id}` (also caches "Unknown" negatives). */
   const names = new Map<string, string>()
+  /** Candidate roles cached alongside the candidate join, null when the candidate has none. */
+  const candidateRoles = new Map<string, string | null>()
 
   async function joinName(
     kind: 'clients' | 'candidates' | 'account-managers',
     id: string | null | undefined,
     pick: (body: Record<string, unknown>) => string,
     origin: string,
+    onBody?: (body: Record<string, unknown>) => void,
   ): Promise<string> {
     if (!id) return 'Unknown'
     const key = `${kind}/${id}`
@@ -229,8 +237,10 @@ export function createPassthroughHandlers(deps: PassthroughDeps): HttpHandler[] 
     try {
       const res = await deps.realFetch(new Request(new URL(`/${kind}/${id}`, origin).toString()))
       if (res.ok) {
-        const picked = pick(await res.json() as Record<string, unknown>)
+        const body = await res.json() as Record<string, unknown>
+        const picked = pick(body)
         if (picked) name = picked
+        onBody?.(body)
       }
     } catch {
       // Name unknown: the placement row still renders.
@@ -239,15 +249,40 @@ export function createPassthroughHandlers(deps: PassthroughDeps): HttpHandler[] 
     return name
   }
 
-  /** The rows the billing contract serves: each real placement plus the names it references. */
+  /** A candidate's joined name and own role, sharing the candidate join cache. */
+  async function joinCandidate(
+    id: string | null | undefined,
+    origin: string,
+  ): Promise<{ name: string; role: string | null }> {
+    const name = await joinName(
+      'candidates',
+      id,
+      b => [b.first_name, b.last_name].filter(v => typeof v === 'string' && v).join(' '),
+      origin,
+      (b) => {
+        if (id) candidateRoles.set(id, typeof b.role === 'string' ? b.role : null)
+      },
+    )
+    return { name, role: id ? candidateRoles.get(id) ?? null : null }
+  }
+
+  /** The rows the billing contract serves: each real placement plus the names it references and its role. */
   async function decoratePlacements(rows: Placement[], origin: string): Promise<PlacementWithNames[]> {
+    const db = deps.db()
     return Promise.all(rows.map(async (p) => {
-      const [clientName, candidateName, accountManagerName] = await Promise.all([
+      const [clientName, candidate, accountManagerName] = await Promise.all([
         joinName('clients', p.client_id, b => (typeof b.name === 'string' ? b.name : ''), origin),
-        joinName('candidates', p.candidate_id, b => [b.first_name, b.last_name].filter(v => typeof v === 'string' && v).join(' '), origin),
+        joinCandidate(p.candidate_id, origin),
         joinName('account-managers', p.account_manager_id, b => (typeof b.name === 'string' ? b.name : ''), origin),
       ])
-      return { ...p, client_name: clientName, candidate_name: candidateName, account_manager_name: accountManagerName }
+      const role = db.placementRoles?.[p.id] ?? candidate.role ?? null
+      return {
+        ...p,
+        client_name: clientName,
+        candidate_name: candidate.name,
+        account_manager_name: accountManagerName,
+        role,
+      }
     }))
   }
 
@@ -367,8 +402,8 @@ export function createPassthroughHandlers(deps: PassthroughDeps): HttpHandler[] 
     }),
 
     // ----------------------------------------------------------- placements
-    // Names joined from real GETs, cached per id — the only thing the
-    // billing contract adds here (PlacementWithNames).
+    // Names and roles joined from real GETs, cached per id — the only thing
+    // the billing contract adds here (PlacementWithNames).
     http.get('*/placements', async ({ request }) => {
       const url = new URL(request.url)
       const cors = corsHeaders(request)
@@ -421,6 +456,112 @@ export function createPassthroughHandlers(deps: PassthroughDeps): HttpHandler[] 
       const body = await res.json() as { items?: Placement[]; total?: number }
       const items = await decoratePlacements(body.items ?? [], url.origin)
       return HttpResponse.json({ items, total: body.total ?? items.length }, { headers: cors })
+    }),
+
+    // Create by hand. The real backend does not know roles yet, so the role
+    // lives in the mock overlay (`db.placementRoles`) while every other field
+    // is forwarded to the real POST /placements. Validation, the
+    // per-client duplicate-role check and the join-name decoration are the
+    // mock's.
+    http.post('*/placements', async ({ request }) => {
+      const db = deps.db()
+      const origin = new URL(request.url).origin
+      const input = await request.json() as Record<string, unknown> | null
+      const errors: { field: string; rule: string; message: string }[] = []
+
+      const requiredIds = [
+        ['client_id', 'A client is required'],
+        ['candidate_id', 'A candidate is required'],
+        ['account_manager_id', 'An account manager is required'],
+      ] as const
+      for (const [field, message] of requiredIds) {
+        const value = input?.[field]
+        if (typeof value !== 'string' || value.trim() === '') {
+          errors.push({ field, rule: 'required', message })
+        }
+      }
+
+      const roleValue = input?.role
+      let role = ''
+      if (typeof roleValue !== 'string' || roleValue.trim() === '') {
+        errors.push({ field: 'role', rule: 'required', message: 'A role is required' })
+      } else if (roleValue.length > 200) {
+        errors.push({ field: 'role', rule: 'max_length', message: 'Role must be at most 200 characters' })
+      } else {
+        role = roleValue
+      }
+
+      const datePattern = /^\d{4}-\d{2}-\d{2}$/
+      const signedAt = input?.signed_at
+      if (typeof signedAt !== 'string' || !datePattern.test(signedAt)) {
+        errors.push({ field: 'signed_at', rule: 'format', message: 'signed_at must be a YYYY-MM-DD date' })
+      }
+      const startDate = input?.start_date
+      if (startDate !== undefined && startDate !== null
+        && (typeof startDate !== 'string' || !datePattern.test(startDate))) {
+        errors.push({ field: 'start_date', rule: 'format', message: 'start_date must be a YYYY-MM-DD date' })
+      }
+      const endDate = input?.end_date
+      if (endDate !== undefined && endDate !== null
+        && (typeof endDate !== 'string' || !datePattern.test(endDate))) {
+        errors.push({ field: 'end_date', rule: 'format', message: 'end_date must be a YYYY-MM-DD date' })
+      }
+      if (typeof startDate === 'string' && typeof endDate === 'string'
+        && datePattern.test(startDate) && datePattern.test(endDate) && endDate < startDate) {
+        errors.push({ field: 'end_date', rule: 'range', message: 'end_date cannot be before start_date' })
+      }
+
+      const ralValue = input?.ral
+      if (ralValue === undefined || ralValue === null
+        || (typeof ralValue !== 'string' && typeof ralValue !== 'number')) {
+        errors.push({ field: 'ral', rule: 'required', message: 'A RAL is required' })
+      } else {
+        const cents = moneyToCents(String(ralValue).trim())
+        if (cents === null) {
+          errors.push({ field: 'ral', rule: 'format', message: 'ral must be a number' })
+        } else if (cents <= 0) {
+          errors.push({ field: 'ral', rule: 'min', message: 'ral must be greater than 0' })
+        }
+      }
+
+      if (errors.length > 0) {
+        return errorJson(request, 422, 'validation_failed', 'Invalid placement', errors)
+      }
+
+      const clientId = input!.client_id as string
+      const candidateId = input!.candidate_id as string
+
+      const listUrl = new URL('/placements', request.url)
+      listUrl.searchParams.set('client_id', clientId)
+      listUrl.searchParams.set('candidate_id', candidateId)
+      listUrl.searchParams.set('limit', '200')
+      const listRes = await realRes(deps, new Request(listUrl.toString()))
+      if (!listRes) return HttpResponse.error()
+      if (!listRes.ok) return relay(listRes, request)
+      const listBody = await listRes.json() as { items?: Placement[]; total?: number }
+      const wantedRole = role.trim().toLowerCase()
+      for (const row of listBody.items ?? []) {
+        const effective: string | null = db.placementRoles?.[row.id]
+          ?? (await joinCandidate(row.candidate_id, origin)).role
+          ?? null
+        if (effective !== null && effective.trim().toLowerCase() === wantedRole) {
+          return errorJson(request, 409, 'duplicate', 'This candidate already has this role at this client')
+        }
+      }
+
+      const { role: _role, ...forwarded } = input ?? {}
+      const createRes = await realRes(deps, new Request(new URL('/placements', request.url), {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(forwarded),
+      }))
+      if (!createRes) return HttpResponse.error()
+      if (!createRes.ok) return relay(createRes, request)
+      const created = await createRes.json() as Placement
+      db.placementRoles = { ...(db.placementRoles ?? {}), [created.id]: role }
+      saveDb(db)
+      const [decorated] = await decoratePlacements([created], origin)
+      return HttpResponse.json(decorated, { status: 201, headers: corsHeaders(request) })
     }),
 
     // -------------------------------------------------------- notifications

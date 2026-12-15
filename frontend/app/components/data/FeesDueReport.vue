@@ -1,6 +1,6 @@
 <script setup lang="ts">
 /**
- * The Data page's "Fees due" report: placements whose start date has been
+ * The Reports page's "Fees due" report: placements whose start date has been
  * reached and that are on no invoice yet (`GET /placements?unbilled=true`),
  * with a one-line explanation above the shared placements report table.
  */

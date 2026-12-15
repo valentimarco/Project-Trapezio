@@ -6,15 +6,15 @@ describe('navItems', () => {
   it('nav badges from dashboard', () => {
     const items = navItems({ imports_needs_action: 2, imports_running: 1, clients_rules_missing: 3,
       invoices: { blocked: 12, ready_for_review: 4, issued_unpaid: 8, overdue: 2, send_failed: 1, unpaid_total: '0.00', overdue_total: '0.00' }, last_billing_run: null } as Dashboard)
-    expect(items.map(i => i.label)).toEqual(['Home', 'Imports', 'Invoices', 'Data', 'Clients', 'Candidates', 'Templates', 'Settings'])
-    expect(items.map(i => i.to)).toEqual(['/', '/imports', '/invoices', '/data', '/clients', '/candidates', '/templates', '/settings'])
-    expect(items[1].badge).toBe('2'); expect(items[2].badge).toBe('17'); expect(items[4].badge).toBe('3'); expect(items[0].badge).toBeUndefined()
+    expect(items.map(i => i.label)).toEqual(['Home', 'Imports', 'Invoices', 'Clients', 'Candidates', 'Templates', 'Reports', 'Settings'])
+    expect(items.map(i => i.to)).toEqual(['/', '/imports', '/invoices', '/clients', '/candidates', '/templates', '/reports', '/settings'])
+    expect(items[1].badge).toBe('2'); expect(items[2].badge).toBe('17'); expect(items[3].badge).toBe('3'); expect(items[0].badge).toBeUndefined()
   })
 
   it('icons', () => {
     expect(navItems(undefined).map(i => i.icon)).toEqual([
-      'i-lucide-house', 'i-lucide-file-up', 'i-lucide-receipt', 'i-lucide-database', 'i-lucide-building-2',
-      'i-lucide-users', 'i-lucide-file-text', 'i-lucide-settings',
+      'i-lucide-house', 'i-lucide-file-up', 'i-lucide-receipt', 'i-lucide-building-2',
+      'i-lucide-users', 'i-lucide-file-text', 'i-lucide-chart-column', 'i-lucide-settings',
     ])
   })
 

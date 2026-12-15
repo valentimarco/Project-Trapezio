@@ -6,7 +6,7 @@ import { useEntityList } from '~/composables/useEntityList'
 import { qk } from '~/utils/queryKeys'
 
 /**
- * The Data page's "Chase list" report: blocked invoices grouped by the
+ * The Reports page's "Chase list" report: blocked invoices grouped by the
  * account manager of their placements (`GET /reports/chase-list`), already
  * sorted by the backend. Each row links to the client and the invoice and
  * lists the missing items as warning badges.

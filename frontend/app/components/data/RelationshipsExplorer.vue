@@ -8,7 +8,7 @@ import { formatDate, formatMoney, formatPercent } from '~/utils/format'
 import { qk } from '~/utils/queryKeys'
 
 /**
- * The Data page's relationship explorer: pick a client or a candidate
+ * The Reports page's relationship explorer: pick a client or a candidate
  * (debounced search against `GET /clients` or `GET /candidates`) and see
  * everything connected to it as one read-only expandable tree.
  *
@@ -18,6 +18,10 @@ import { qk } from '~/utils/queryKeys'
  * client's invoices (cached per client in that lookup) for the same
  * billing child. Every lookup is a `useQuery` under `qk.relationships`,
  * keyed by the mode and selection id so choosing another entity reloads.
+ * Placement labels include the placement's role. "Link candidate to
+ * client" opens `NewPlacementModal`, preset to the current selection's id
+ * when there is one, and refreshes the current tree when a placement is
+ * created.
  */
 
 type ExplorerMode = 'client' | 'candidate'
@@ -93,6 +97,12 @@ watch(searchTerm, term => runSearch(term))
 onBeforeUnmount(disposeSearch)
 
 const selected = ref<EntitySearchItem | null>(null)
+const newPlacementOpen = ref(false)
+
+const newPlacementClientId = computed(() =>
+  mode.value === 'client' && selected.value ? selected.value.value : undefined)
+const newPlacementCandidateId = computed(() =>
+  mode.value === 'candidate' && selected.value ? selected.value.value : undefined)
 
 const options = computed<EntitySearchItem[]>(() => {
   const list = [...searchItems.value]
@@ -230,6 +240,12 @@ function retry(): void {
   }
 }
 
+/** A placement created from the explorer refreshes the tree on screen. */
+function onPlacementCreated(): void {
+  if (mode.value === 'client') void clientPlacements.refetch()
+  else void candidatePlacements.refetch()
+}
+
 function billingChild(placementId: string, billed: Map<string, BillingRef>): TreeItem {
   const ref = billed.get(placementId)
   if (!ref) {
@@ -259,6 +275,7 @@ function groupNode(key: string, label: string, children: TreeItem[]): TreeItem {
 function clientPlacementNode(placement: PlacementWithNames, billed: Map<string, BillingRef>): TreeItem {
   const label = [
     placement.candidate_name || placement.candidate_id.slice(0, 8),
+    placement.role ?? '—',
     `from ${formatDate(placement.start_date)}`,
     `RAL ${formatMoney(placement.ral)}`,
     `fee ${formatPercent(placement.fee_percentage)}`,
@@ -276,6 +293,7 @@ function clientPlacementNode(placement: PlacementWithNames, billed: Map<string, 
 function candidatePlacementNode(placement: PlacementWithNames, billed: Map<string, BillingRef>): TreeItem {
   const label = [
     placement.client_name || placement.client_id.slice(0, 8),
+    placement.role ?? '—',
     `from ${formatDate(placement.start_date)}`,
     `RAL ${formatMoney(placement.ral)}`,
     `fee ${formatPercent(placement.fee_percentage)}`,
@@ -366,7 +384,16 @@ function treeKey(item: TreeItem): string {
 <template>
   <div class="flex flex-col gap-4">
     <div class="flex flex-col gap-3">
-      <UTabs v-model="modeTab" :items="modeTabs" :content="false" />
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <UTabs v-model="modeTab" :items="modeTabs" :content="false" />
+        <UButton
+          color="neutral"
+          variant="outline"
+          icon="i-lucide-user-plus"
+          label="Link candidate to client"
+          @click="newPlacementOpen = true"
+        />
+      </div>
       <USelectMenu
         :model-value="selected?.value"
         v-model:search-term="searchTerm"
@@ -421,4 +448,11 @@ function treeKey(item: TreeItem): string {
       </template>
     </UTree>
   </div>
+
+  <NewPlacementModal
+    v-model:open="newPlacementOpen"
+    :client-id="newPlacementClientId"
+    :candidate-id="newPlacementCandidateId"
+    @created="onPlacementCreated"
+  />
 </template>

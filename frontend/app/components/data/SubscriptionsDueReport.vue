@@ -7,7 +7,7 @@ import { formatDate, formatMoney, plural } from '~/utils/format'
 import { qk } from '~/utils/queryKeys'
 
 /**
- * The Data page's "Subscriptions due" report: active subscriptions with no
+ * The Reports page's "Subscriptions due" report: active subscriptions with no
  * invoice charge for a period (`GET /reports/subscriptions-due`). The date
  * input is the period's first day in `?period=`; empty means the backend's
  * default (first day of the current month). Rows page 50 at a time and the

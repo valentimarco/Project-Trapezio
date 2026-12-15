@@ -159,9 +159,9 @@ const columns: TableColumn<Candidate>[] = [
     cell: ({ row }) => {
       const name = h('span', { class: 'font-medium' }, nameOf(row.original))
       if (!hasNoRole(row.original)) return name
-      // No role means no matching: flag the row where the eye lands first.
+      // No main role means no matching: flag the row where the eye lands first.
       return h('span', { class: 'inline-flex items-center gap-2' }, [
-        h(UTooltip, { text: 'No role set: this candidate cannot be matched' }, () =>
+        h(UTooltip, { text: 'No main role set: this candidate cannot be matched' }, () =>
           h(UIcon, { name: 'i-lucide-triangle-alert', class: 'size-4 text-warning' })),
         name,
       ])
@@ -179,10 +179,10 @@ const columns: TableColumn<Candidate>[] = [
   },
   {
     accessorKey: 'role',
-    header: 'Role',
+    header: 'Main role',
     accessorFn: (candidate: Candidate) => candidate.role ?? null,
     cell: ({ row }) => (hasNoRole(row.original)
-      ? h(UBadge, { color: 'warning', variant: 'subtle', label: 'no role' })
+      ? h(UBadge, { color: 'warning', variant: 'subtle', label: 'no main role' })
       : row.original.role),
   },
   {
@@ -217,7 +217,7 @@ const columns: TableColumn<Candidate>[] = [
 
     <template #body>
       <p v-if="incompleteOnly && items.length > 0" class="text-muted text-sm">
-        Incomplete = no first name, last name or role. Shown from the {{ items.length }} candidates on this page.
+        Incomplete = no first name, last name or main role. Shown from the {{ items.length }} candidates on this page.
       </p>
       <DataTable
         v-if="rows.length > 0 || isLoading"
@@ -230,7 +230,7 @@ const columns: TableColumn<Candidate>[] = [
         v-else-if="incompleteOnly && items.length > 0"
         icon="i-lucide-circle-check"
         title="No incomplete candidates on this page"
-        description="Every candidate loaded here has a first name, last name and role."
+        description="Every candidate loaded here has a first name, last name and main role."
       />
       <UEmpty
         v-else-if="filtering"

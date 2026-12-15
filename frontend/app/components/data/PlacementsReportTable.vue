@@ -7,12 +7,13 @@ import { formatDate, formatMoney, formatPercent, plural } from '~/utils/format'
 import { qk } from '~/utils/queryKeys'
 
 /**
- * The placements report table shared by the Data page's placement tabs:
+ * The placements report table shared by the Reports page's placement tabs:
  * rows come from `GET /placements` through the billing client with the
  * caller's filters (`extra`: `active`, `unbilled`, `client_id`), 50 per
  * page synced to `?page=`. Candidate, client and account manager are names
- * joined by the backend; money, dates and percentages are formatted only.
- * Cells link to the candidate edit panel and the client pages.
+ * joined by the backend; the role is shown after the candidate ("—" when
+ * null); money, dates and percentages are formatted only. Cells link to the
+ * candidate edit panel and the client pages.
  */
 
 const props = withDefaults(defineProps<{
@@ -66,6 +67,11 @@ const columns: TableColumn<PlacementWithNames>[] = [
       to: `/candidates?edit=${row.original.candidate_id}`,
       class: 'font-medium',
     }, () => row.original.candidate_name || '—'),
+  },
+  {
+    accessorKey: 'role',
+    header: 'Role',
+    cell: ({ row }) => row.original.role ?? '—',
   },
   {
     accessorKey: 'client_name',

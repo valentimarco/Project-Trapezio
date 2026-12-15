@@ -103,6 +103,7 @@ describe('passthrough handlers', () => {
       'PUT */clients/:id',
       'DELETE */clients/:id',
       'GET */placements',
+      'POST */placements',
       'GET */notifications',
       'POST */notifications/read-all',
       'POST */notifications/:id/read',

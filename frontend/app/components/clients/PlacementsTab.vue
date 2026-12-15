@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { h, resolveComponent } from 'vue'
+import { useQueryCache, type EntryKey } from '@pinia/colada'
 import type { TableColumn } from '@nuxt/ui'
 import type { PlacementWithNames } from '~/types'
 import { formatDate, formatMoney, formatPercent } from '~/utils/format'
@@ -9,10 +10,13 @@ import { qk } from '~/utils/queryKeys'
  * The Placements tab of a client (wireframe *Client · placements*):
  * read-only table from `GET /placements?client_id=…` through the billing
  * client, whose decorated rows carry the candidate, account manager and
- * client names. When a name is absent (the real backend today) the cell
- * falls back to the short id with the full id in a tooltip — no per-row
- * name fetches here. "Active only" is in the route (`?active=true`) and
- * paging uses the shared 50-row list with the page clamp.
+ * client names plus the placement role (shown as "—" when null). When a
+ * name is absent (the real backend today) the cell falls back to the short
+ * id with the full id in a tooltip — no per-row name fetches here. "Add
+ * placement" opens `NewPlacementModal` with the client fixed (special cases
+ * only) and invalidates the placements list on success. "Active only" is in
+ * the route (`?active=true`) and paging uses the shared 50-row list with the
+ * page clamp.
  */
 
 const props = defineProps<{
@@ -30,6 +34,8 @@ type PlacementRow = PlacementWithNames & {
 const route = useRoute()
 const router = useRouter()
 const { billing, unwrap } = useApi()
+const queryCache = useQueryCache()
+const newOpen = ref(false)
 
 const UTooltip = resolveComponent('UTooltip')
 
@@ -84,11 +90,20 @@ function nameOrShortId(name: string | null | undefined, id: string): ReturnType<
   return h(UTooltip, { text: id }, () => h('span', { class: 'font-mono' }, id.slice(0, 8)))
 }
 
+function onPlacementCreated(): void {
+  void queryCache.invalidateQueries({ key: qk.placements.all as EntryKey })
+}
+
 const columns: TableColumn<PlacementRow>[] = [
   {
     id: 'candidate',
     header: 'Candidate',
     cell: ({ row }) => nameOrShortId(row.original.candidate_name, row.original.candidate_id),
+  },
+  {
+    accessorKey: 'role',
+    header: 'Role',
+    cell: ({ row }) => row.original.role ?? '—',
   },
   {
     id: 'account_manager',
@@ -125,6 +140,14 @@ const columns: TableColumn<PlacementRow>[] = [
 
 <template>
   <div class="flex flex-col gap-4">
+    <div class="flex items-center justify-end">
+      <UButton
+        icon="i-lucide-plus"
+        label="Add placement"
+        @click="newOpen = true"
+      />
+    </div>
+
     <UTable
       v-if="items.length > 0 || isLoading"
       :data="items"
@@ -152,5 +175,11 @@ const columns: TableColumn<PlacementRow>[] = [
         show-edges
       />
     </div>
+
+    <NewPlacementModal
+      v-model:open="newOpen"
+      :client-id="clientId"
+      @created="onPlacementCreated"
+    />
   </div>
 </template>

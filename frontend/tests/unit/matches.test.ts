@@ -118,7 +118,7 @@ describe('createAttributeFields', () => {
       { key: 'last_name', label: 'Last name', input: 'text', required: true },
       { key: 'birth_date', label: 'Birth date', input: 'date', required: false },
       { key: 'nationality', label: 'Nationality', input: 'text', required: false },
-      { key: 'role', label: 'Role', input: 'text', required: true },
+      { key: 'role', label: 'Main role', input: 'text', required: true },
     ])
   })
 
@@ -183,9 +183,9 @@ describe('missingCandidateAttributes', () => {
   })
 
   it('formats the missing attribute labels for the badge and the alert', () => {
-    expect(candidateAttributeLabels(['role'])).toEqual(['role'])
-    expect(candidateAttributeLabels(['first_name', 'role'])).toEqual(['first name', 'role'])
-    expect(candidateAttributeLabels(['first_name', 'last_name', 'role'])).toEqual(['first name', 'last name', 'role'])
+    expect(candidateAttributeLabels(['role'])).toEqual(['main role'])
+    expect(candidateAttributeLabels(['first_name', 'role'])).toEqual(['first name', 'main role'])
+    expect(candidateAttributeLabels(['first_name', 'last_name', 'role'])).toEqual(['first name', 'last name', 'main role'])
   })
 })
 

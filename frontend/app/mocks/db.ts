@@ -54,6 +54,12 @@ export interface MockDb {
   runs: BillingRun[]
   notifications: Notification[]
   processedImports: string[]
+  /**
+   * Roles of placements created through the mock, keyed by placement id.
+   * The real backend does not know roles yet, so they live only in this
+   * overlay; real placements created before roles existed have none.
+   */
+  placementRoles?: Record<string, string>
 }
 
 /** A structural guard: is this parsed JSON usable as a `MockDb`? */
@@ -71,6 +77,7 @@ function isMockDb(v: unknown): v is MockDb {
  * The seed: the six fixture clients, their scripted invoice scenarios,
  * their rule sets, the two templates, the past billing run RUN-1, and
  * agency settings that already carry the address invoices are sent to.
+ * `placementRoles` stays absent until a placement is created by hand.
  */
 export function defaultSeed(): MockDb {
   return {

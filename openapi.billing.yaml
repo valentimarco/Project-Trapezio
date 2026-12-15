@@ -749,7 +749,7 @@ paths:
 
   # ----------------------------------------------------------- placements
   /placements:
-    x-modifies: "openapi.yaml GET /placements (items gain client_name, candidate_name, account_manager_name)"
+    x-modifies: "openapi.yaml GET /placements (items gain client_name, candidate_name, account_manager_name, role)"
     get:
       operationId: listPlacements
       tags: [placements]
@@ -776,6 +776,33 @@ paths:
                   items: { type: array, items: { $ref: "#/components/schemas/PlacementWithNames" } }
                   total: { type: integer }
         "400": { $ref: "./openapi.yaml#/components/responses/Error" }
+    post:
+      operationId: createPlacementWithRole
+      tags: [placements]
+      x-modifies: "openapi.yaml POST /placements (adds a required role; ral becomes required and must be greater than 0)"
+      summary: Create a placement by hand
+      description: |
+        Used only for special cases (placements normally come from imports).
+        A candidate may be placed at the same client several times, but each
+        placement needs a different role. `ral` is required and must be
+        greater than 0; `fee_percentage` defaults to the client's. A
+        duplicate role for the same candidate at the same client is
+        `409 duplicate` (trimmed, case-insensitive). Invalid references or
+        invalid ral/role/dates are `422` with field errors.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PlacementCreateInput" }
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PlacementWithNames" }
+        "400": { $ref: "./openapi.yaml#/components/responses/Error" }
+        "409": { $ref: "./openapi.yaml#/components/responses/Error" }
+        "422": { $ref: "./openapi.yaml#/components/responses/Error" }
 
   # -------------------------------------------------------------- reports
   /reports/subscriptions-due:
@@ -1344,11 +1371,35 @@ components:
       allOf:
         - $ref: "./openapi.yaml#/components/schemas/Placement"
         - type: object
-          required: [client_name, candidate_name, account_manager_name]
+          required: [client_name, candidate_name, account_manager_name, role]
           properties:
             client_name: { type: string }
             candidate_name: { type: string, description: "first_name last_name" }
             account_manager_name: { type: string }
+            role:
+              type: [string, "null"]
+              description: "What the candidate does in this placement; null on placements created before roles existed"
+    PlacementCreateInput:
+      type: object
+      additionalProperties: false
+      required: [client_id, candidate_id, account_manager_id, role, signed_at, ral]
+      properties:
+        client_id: { type: string, format: uuid }
+        candidate_id: { type: string, format: uuid }
+        account_manager_id: { type: string, format: uuid }
+        role: { type: string, minLength: 1, maxLength: 200 }
+        signed_at: { $ref: "./openapi.yaml#/components/schemas/Date" }
+        start_date: { oneOf: [{ $ref: "./openapi.yaml#/components/schemas/Date" }, { type: "null" }] }
+        end_date:
+          oneOf: [{ $ref: "./openapi.yaml#/components/schemas/Date" }, { type: "null" }]
+          description: "Not before start_date."
+        ral:
+          description: Required and greater than 0.
+          allOf:
+            - $ref: "./openapi.yaml#/components/schemas/MoneyInput"
+        fee_percentage:
+          oneOf: [{ $ref: "./openapi.yaml#/components/schemas/PercentInput" }, { type: "null" }]
+          description: Omitted on create, copied from the client.
     SubscriptionDue:
       type: object
       required: [subscription_id, client_id, client_name, amount, renewal_day, period_start]

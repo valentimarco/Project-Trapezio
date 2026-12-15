@@ -34,11 +34,6 @@ export function navItems(d: Dashboard | undefined): NavigationMenuItem[] {
       badge: badge(invoicesToReview),
     },
     {
-      label: 'Data',
-      icon: 'i-lucide-database',
-      to: '/data',
-    },
-    {
       label: 'Clients',
       icon: 'i-lucide-building-2',
       to: '/clients',
@@ -53,6 +48,11 @@ export function navItems(d: Dashboard | undefined): NavigationMenuItem[] {
       label: 'Templates',
       icon: 'i-lucide-file-text',
       to: '/templates',
+    },
+    {
+      label: 'Reports',
+      icon: 'i-lucide-chart-column',
+      to: '/reports',
     },
     {
       label: 'Settings',

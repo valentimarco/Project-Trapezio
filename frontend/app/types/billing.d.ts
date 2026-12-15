@@ -566,7 +566,8 @@ export interface paths {
         /** List placements, with the names of what they reference */
         get: operations["listPlacements"];
         put?: never;
-        post?: never;
+        /** Create a placement by hand */
+        post: operations["createPlacementWithRole"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1111,6 +1112,25 @@ export interface components {
             /** @description first_name last_name */
             candidate_name: string;
             account_manager_name: string;
+            /** @description What the candidate does in this placement; null on placements created before roles existed */
+            role: string | null;
+        };
+        PlacementCreateInput: {
+            /** Format: uuid */
+            client_id: string;
+            /** Format: uuid */
+            candidate_id: string;
+            /** Format: uuid */
+            account_manager_id: string;
+            role: string;
+            signed_at: components["schemas"]["Date"];
+            start_date?: components["schemas"]["Date"] | null;
+            /** @description Not before start_date. */
+            end_date?: components["schemas"]["Date"] | null;
+            /** @description Required and greater than 0. */
+            ral: components["schemas"]["MoneyInput"];
+            /** @description Omitted on create, copied from the client. */
+            fee_percentage?: components["schemas"]["PercentInput"] | null;
         };
         SubscriptionDue: {
             /** Format: uuid */
@@ -1248,6 +1268,8 @@ export interface components {
         };
         /** @description Non-negative, at most 2 decimals (never rounded). */
         MoneyInput: string | number;
+        /** @description 0–100, at most 2 decimals. */
+        PercentInput: string | number;
         BillingConfig: {
             courtesy_emails?: string[];
             /** @enum {string} */
@@ -2338,6 +2360,33 @@ export interface operations {
                 };
             };
             400: components["responses"]["Error"];
+        };
+    };
+    createPlacementWithRole: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PlacementCreateInput"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlacementWithNames"];
+                };
+            };
+            400: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+            422: components["responses"]["Error"];
         };
     };
     listSubscriptionsDue: {

@@ -2,7 +2,7 @@
 import { useEntitySearch, type EntitySearchItem } from '~/composables/useEntitySearch'
 
 /**
- * The Data page's "Engineers at a client" report: a searchable client
+ * The Reports page's "Engineers at a client" report: a searchable client
  * picker (debounced `GET /clients`, the same lazy search as New invoice)
  * above the active placements of the chosen client
  * (`GET /placements?active=true&client_id=…`). Until a client is picked it

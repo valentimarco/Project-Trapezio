@@ -8,12 +8,14 @@ import { qk } from '~/utils/queryKeys'
 /**
  * The candidates a client can be billed for, as a checklist: the unbilled
  * placements (`GET /placements?unbilled=true`, the success fees due but on
- * no invoice yet), each with the candidate's name, the start date, the RAL
- * (or a "RAL missing" warning) and the fee percentage. Money and
+ * no invoice yet), each with the candidate's name and role, the start date,
+ * the RAL (or a "RAL missing" warning) and the fee percentage. Money and
  * percentages are the backend's strings, formatted for display only.
  *
  * The picker renders nothing until a client is chosen and hides the ids the
  * caller passes in `exclude` (the placements already on the invoice).
+ * `refetch` is exposed so a parent can refresh the list after creating a
+ * placement by hand.
  */
 const props = defineProps<{
   clientId: string | null
@@ -67,6 +69,8 @@ function clear(): void {
 function retry(): void {
   void refetch()
 }
+
+defineExpose({ refetch })
 </script>
 
 <template>
@@ -133,6 +137,7 @@ function retry(): void {
             @update:model-value="value => toggle(row.id, value === true)"
           />
           <span class="font-medium">{{ candidateLabel(row) }}</span>
+          <span v-if="row.role" class="text-sm text-muted">{{ row.role }}</span>
           <span class="text-sm text-muted">{{ formatDate(row.start_date) }}</span>
           <UBadge v-if="typeof row.ral !== 'string'" color="warning" variant="subtle" label="RAL missing" />
           <span v-else class="text-sm tabular-nums">{{ formatMoney(row.ral) }}</span>
