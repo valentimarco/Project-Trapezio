@@ -4,7 +4,7 @@ import { h, resolveComponent } from 'vue'
 import type { DropdownMenuItem, TableColumn } from '@nuxt/ui'
 import type { Candidate } from '~/types'
 import { ApiError } from '~/utils/apiError'
-import { editLoadOutcome } from '~/utils/candidates'
+import { editLoadOutcome, isIncompleteCandidate } from '~/utils/candidates'
 import { formatDate } from '~/utils/format'
 import { deleteWithConfirm } from '~/utils/inUse'
 import { useListRouteSync } from '~/composables/useListRouteSync'
@@ -46,10 +46,28 @@ const { clearFilters } = useListRouteSync({
   debouncedQ,
   page,
   setSearch: list.setSearch,
-  clearKeys: [],
+  clearKeys: ['filter'],
 })
 
 const filtering = computed(() => q.value.trim() !== '')
+
+/** The major filter, as tabs like clients: all candidates or the incomplete ones (`?filter=incomplete`). */
+const filterTab = computed({
+  get: () => (route.query.filter === 'incomplete' ? 'incomplete' : 'all'),
+  set: (value: string | number) => {
+    void router.replace({
+      query: { ...route.query, filter: value === 'incomplete' ? 'incomplete' : undefined, page: undefined },
+    })
+  },
+})
+const filterTabs = [
+  { label: 'All', value: 'all' },
+  { label: 'Incomplete', value: 'incomplete' },
+]
+
+// The API can only search, so this tab narrows the loaded page (50 rows), not the whole list.
+const incompleteOnly = computed(() => filterTab.value === 'incomplete')
+const rows = computed(() => (incompleteOnly.value ? items.value.filter(isIncompleteCandidate) : items.value))
 
 const editId = computed(() => {
   const value = route.query.edit
@@ -175,17 +193,29 @@ const columns: TableColumn<Candidate>[] = [
     <template #header>
       <PageHeader title="Candidates" :count="total" />
       <ListToolbar>
+        <template #left>
+          <UTabs v-model="filterTab" :items="filterTabs" :content="false" />
+        </template>
         <ListSearch v-model="q" placeholder="Search name…" />
       </ListToolbar>
     </template>
 
     <template #body>
+      <p v-if="incompleteOnly && items.length > 0" class="text-muted text-sm">
+        Incomplete = no first name, last name or role. Shown from the {{ items.length }} candidates on this page.
+      </p>
       <DataTable
-        v-if="items.length > 0 || isLoading"
-        :data="items"
+        v-if="rows.length > 0 || isLoading"
+        :data="rows"
         :columns="columns"
         :loading="isLoading"
         @row-click="openEdit"
+      />
+      <UEmpty
+        v-else-if="incompleteOnly && items.length > 0"
+        icon="i-lucide-circle-check"
+        title="No incomplete candidates on this page"
+        description="Every candidate loaded here has a first name, last name and role."
       />
       <UEmpty
         v-else-if="filtering"

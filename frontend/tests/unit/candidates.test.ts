@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { ApiError, toUiError } from '../../app/utils/apiError'
-import { editLoadOutcome } from '../../app/utils/candidates'
+import { editLoadOutcome, isIncompleteCandidate } from '../../app/utils/candidates'
 
 describe('editLoadOutcome', () => {
   it('a 404 keeps the friendly not-found message and closes the slideover', () => {
@@ -35,5 +35,15 @@ describe('editLoadOutcome', () => {
   it('no error means no action', () => {
     expect(editLoadOutcome(null)).toBeNull()
     expect(editLoadOutcome(undefined)).toBeNull()
+  })
+})
+
+describe('isIncompleteCandidate', () => {
+  it('flags a missing or blank first name, last name or role', () => {
+    expect(isIncompleteCandidate({ first_name: 'Ada', last_name: 'Rossi', role: 'Dev' })).toBe(false)
+    expect(isIncompleteCandidate({ first_name: 'Ada', last_name: 'Rossi', role: null })).toBe(true)
+    expect(isIncompleteCandidate({ first_name: 'Ada', last_name: 'Rossi' })).toBe(true)
+    expect(isIncompleteCandidate({ first_name: ' ', last_name: 'Rossi', role: 'Dev' })).toBe(true)
+    expect(isIncompleteCandidate({ first_name: 'Ada', last_name: '', role: 'Dev' })).toBe(true)
   })
 })

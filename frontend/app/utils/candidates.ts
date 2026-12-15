@@ -26,3 +26,15 @@ export function editLoadOutcome(error: unknown): EditLoadOutcome | null {
   }
   return { title: 'The request failed', color: 'error', close: true }
 }
+
+/**
+ * A candidate the import flow would flag: no first name, last name or role.
+ * The list API has no filter for it, so the candidates page applies this to
+ * the loaded page only.
+ */
+export function isIncompleteCandidate(
+  candidate: { first_name?: string | null; last_name?: string | null; role?: string | null },
+): boolean {
+  const blank = (value: string | null | undefined) => value === null || value === undefined || value.trim() === ''
+  return blank(candidate.first_name) || blank(candidate.last_name) || blank(candidate.role)
+}
