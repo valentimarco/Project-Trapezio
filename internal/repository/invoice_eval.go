@@ -444,6 +444,11 @@ func Evaluate(in EvalInput) EvalOutput {
 
 	out.DueDate = dueDate
 	out.Status = DeriveStatus(in.Status, out.Missing, out.RuleChecks)
+	// An issued or paid invoice is settled: nothing blocks it any more, so it
+	// reports no missing items (the rule checks stay as information).
+	if in.Status == "issued" || in.Status == "paid" {
+		out.Missing = []MissingItem{}
+	}
 	return out
 }
 

@@ -386,3 +386,21 @@ func TestValidateFillValueAndRAL(t *testing.T) {
 		t.Fatalf("RAL valid = %v %v", d, err)
 	}
 }
+
+func TestEvaluate_SettledInvoicesReportNothingMissing(t *testing.T) {
+	for _, status := range []string{"issued", "paid"} {
+		out := Evaluate(EvalInput{
+			InvoiceID: uuid.New(), ClientID: uuid.New(), Status: status,
+			Today: time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC),
+		})
+		if len(out.Missing) != 0 {
+			t.Errorf("%s: missing items on a settled invoice: %+v", status, out.Missing)
+		}
+		if len(out.RuleChecks) == 0 || out.RuleChecks[0].Type != "client_configured" {
+			t.Errorf("%s: rule checks must stay as information: %+v", status, out.RuleChecks)
+		}
+		if out.Status != status {
+			t.Errorf("%s: status changed to %s", status, out.Status)
+		}
+	}
+}
