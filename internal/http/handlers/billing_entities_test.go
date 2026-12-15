@@ -319,15 +319,33 @@ func TestPlacements_UnknownReferenceIs422(t *testing.T) {
 func TestPlacements_ListFilters(t *testing.T) {
 	e := setup(t)
 	r := e.mkRefs(t, "10")
-	e.do(t, "POST", "/placements", r.placement(`,"start_date":"2020-01-01"`)) // active
-	e.do(t, "POST", "/placements", r.placementRoleAt("2026-03-03", "Manager", `,"start_date":"2999-01-01"`))
+	// Active means signed and not ended: the start date is ignored, because it
+	// is often unknown (imported rows) or still ahead.
+	for _, p := range []string{
+		r.placementRoleAt("2020-01-01", "Started", `,"start_date":"2020-01-01"`),             // active
+		r.placementRoleAt("2020-01-02", "Start unknown", ``),                                 // active: no start date
+		r.placementRoleAt("2020-01-03", "Starts later", `,"start_date":"2999-01-01"`),        // active: assigned, not started yet
+		r.placementRoleAt("2020-01-04", "Open ended", `,"start_date":"2020-02-01"`),          // active: no end date
+		r.placementRoleAt("2019-01-01", "Ended", `,"start_date":"2019-02-01","end_date":"2020-02-01"`), // not active: end expired
+		r.placementRoleAt("2999-01-01", "Not signed yet", ``),                               // not active: signed in the future
+	} {
+		if st, m := e.do(t, "POST", "/placements", p); st != 201 {
+			t.Fatalf("create %d %v", st, m)
+		}
+	}
 	_, l := e.do(t, "GET", "/placements?client_id="+r.client, "")
-	if l["total"].(float64) != 2 {
+	if l["total"].(float64) != 6 {
 		t.Fatalf("client filter %v", l)
 	}
-	_, l = e.do(t, "GET", "/placements?active=true", "")
-	if l["total"].(float64) != 1 || len(l["items"].([]any)) != 1 {
+	_, l = e.do(t, "GET", "/placements?active=true&client_id="+r.client, "")
+	if l["total"].(float64) != 4 || len(l["items"].([]any)) != 4 {
 		t.Fatalf("active %v", l)
+	}
+	for _, it := range l["items"].([]any) {
+		switch it.(map[string]any)["role"] {
+		case "Ended", "Not signed yet":
+			t.Fatalf("not active but listed: %v", it)
+		}
 	}
 	_, l = e.do(t, "GET", "/placements?candidate_id=0198a000-0000-7000-8000-000000000000", "")
 	if l["total"].(float64) != 0 {

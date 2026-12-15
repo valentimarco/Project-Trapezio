@@ -343,7 +343,7 @@ paths:
         - { name: candidate_id, in: query, schema: { type: string, format: uuid } }
         - name: active
           in: query
-          description: "`true` lists only the active placements (the `active_placements` view)."
+          description: "`true` lists only the active placements (the `active_placements` view): signed (`signed_at` reached) and not ended. The start date is ignored, because it may be unknown."
           schema: { type: boolean, default: false }
         - name: unbilled
           in: query
