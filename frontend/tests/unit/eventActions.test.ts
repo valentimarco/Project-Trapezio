@@ -117,6 +117,23 @@ describe('createEventActionApplier', () => {
     expect(invalidateQueries).not.toHaveBeenCalled()
   })
 
+  it('drops a toast button that would only reload the page the user is on', () => {
+    const { queryCache, toast } = fakeDeps()
+    const applier = createEventActionApplier({ queryCache, toast: toast as never, currentPath: () => '/invoices' })
+    applier.apply([{ toast: { title: 'Billing run done', color: 'success', to: '/invoices', actionLabel: 'Open' } }])
+    expect(toast.add).toHaveBeenCalledWith({ title: 'Billing run done', color: 'success', actions: [] })
+  })
+
+  it('keeps the toast button from any other page, and links that carry a query', () => {
+    const { queryCache, toast } = fakeDeps()
+    const applier = createEventActionApplier({ queryCache, toast: toast as never, currentPath: () => '/' })
+    applier.apply([{ toast: { title: 'Billing run done', color: 'success', to: '/invoices', actionLabel: 'Open' } }])
+    expect(toast.add).toHaveBeenLastCalledWith({ title: 'Billing run done', color: 'success', actions: [{ label: 'Open', to: '/invoices' }] })
+    const onClients = createEventActionApplier({ queryCache, toast: toast as never, currentPath: () => '/clients' })
+    onClients.apply([{ toast: { title: '2 new clients', color: 'info', to: '/clients?rules_missing=true', actionLabel: 'Set rules' } }])
+    expect(toast.add).toHaveBeenLastCalledWith({ title: '2 new clients', color: 'info', actions: [{ label: 'Set rules', to: '/clients?rules_missing=true' }] })
+  })
+
   it('replay frames cause zero invalidation flushes', async () => {
     const { queryCache, toast, invalidateQueries } = fakeDeps()
     const applier = createEventActionApplier({ queryCache, toast: toast as never })

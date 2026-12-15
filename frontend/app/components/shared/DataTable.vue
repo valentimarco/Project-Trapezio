@@ -28,8 +28,11 @@ const props = withDefaults(defineProps<{
   loading?: boolean
   defaultSort?: SortSpec
   rowKey?: string | ((row: T) => string | number)
+  /** Adds a trailing chevron column so a clickable row reads as "opens". */
+  chevron?: boolean
 }>(), {
   loading: false,
+  chevron: false,
 })
 
 const emit = defineEmits<{
@@ -91,9 +94,16 @@ function sortIcon(id: string, sort: SortSpec | null): string {
   return sort.desc ? 'i-lucide-arrow-down' : 'i-lucide-arrow-up'
 }
 
+const chevronColumn: TableColumn<T> = {
+  id: 'open',
+  enableSorting: false,
+  meta: { class: { th: 'w-10', td: 'w-10 text-end' } },
+  cell: () => h(UIcon, { name: 'i-lucide-chevron-right', class: 'size-4 text-muted', 'aria-hidden': 'true' }),
+}
+
 const preparedColumns = computed<TableColumn<T>[]>(() => {
   const sort = effectiveSort.value
-  return props.columns.map((column) => {
+  const prepared = props.columns.map((column) => {
     const id = columnId(column)
     // Header-less columns (the row menu) are never sortable.
     if (!id || column.enableSorting === false || column.header === undefined) return column
@@ -122,6 +132,7 @@ const preparedColumns = computed<TableColumn<T>[]>(() => {
     }
     return { ...column, enableSorting: true, header } as TableColumn<T>
   })
+  return props.chevron ? [...prepared, chevronColumn] : prepared
 })
 
 const getRowId = computed(() => (row: T): string => {
@@ -147,6 +158,7 @@ function onSelect(_event: Event, row: TableRow<T>): void {
     :loading="loading && data.length === 0"
     :sorting-options="manualSorting"
     :get-row-id="rowIdProp"
+    :ui="{ tbody: '[&>tr[data-selectable=true]]:cursor-pointer' }"
     @select="onSelect"
   >
     <template #loading>

@@ -162,6 +162,7 @@ const columns: TableColumn<Invoice>[] = [
     :columns="columns"
     :loading="loading"
     row-key="id"
+    chevron
     @row-click="open"
   />
 </template>

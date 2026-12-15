@@ -22,8 +22,10 @@ export default defineNuxtPlugin((nuxtApp) => {
 
   const queryCache = useQueryCache(pinia)
   const toast = useToast()
+  const router = useRouter()
   const applier = createEventActionApplier({
     queryCache,
+    currentPath: () => router.currentRoute.value.path,
     toast: {
       add: (o) => {
         toast.add({

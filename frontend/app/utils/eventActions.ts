@@ -69,6 +69,19 @@ export interface ActionApplierDeps {
   queryCache: ActionCache
   toast: EventActionToast
   schedule?: (callback: () => void) => void
+  /** The route the user is on now; a toast button that would only reload it is dropped. */
+  currentPath?: () => string
+}
+
+/**
+ * True when a toast's link is the page the user is already on: such a
+ * button does nothing useful (the Calculate bubble on `/invoices` toasts
+ * "Open" → `/invoices`). A link with a query (`/clients?rules_missing=true`)
+ * changes the view, so it is kept.
+ */
+export function pointsAtCurrentPage(to: string, currentPath: string | undefined): boolean {
+  if (!currentPath || to.includes('?') || to.includes('#')) return false
+  return to.replace(/\/+$/, '') === currentPath.replace(/\/+$/, '')
 }
 
 export interface EventActionApplier {
@@ -117,7 +130,9 @@ export function createEventActionApplier(deps: ActionApplierDeps): EventActionAp
         toast.add({
           title: action.toast.title,
           color: action.toast.color,
-          actions: action.toast.to ? [{ label: action.toast.actionLabel ?? 'Open', to: action.toast.to }] : [],
+          actions: action.toast.to && !pointsAtCurrentPage(action.toast.to, deps.currentPath?.())
+            ? [{ label: action.toast.actionLabel ?? 'Open', to: action.toast.to }]
+            : [],
         })
       }
     }
