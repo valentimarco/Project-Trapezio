@@ -9,15 +9,15 @@ import { insertField, safeImageUrl, TEMPLATE_IMAGE_OPTIONS, templateExtensions }
 import { applySaved, isTemplateDirty, seedBaseline, type TemplateBaseline } from '~/utils/templateDraft'
 import {
   mentionItems,
-  renderSample,
   serializeFields,
   usedFieldKeys,
   validateTemplate,
 } from '~/utils/templateHtml'
 
 /**
- * Template editor (wireframe *Template · editor*): UEditor on the left,
- * custom fields and the field catalogue on the right.
+ * Template editor (wireframe *Template · editor*), top to bottom: the title
+ * bar (name, default, save), the UEditor with the custom fields and the field
+ * catalogue beside it, and the live preview underneath.
  *
  * The server's `GET /invoice-templates/{id}` seeds a local draft once; a
  * background refetch never overwrites edits (the same local-authority rule
@@ -329,22 +329,10 @@ function insertCatalogField(field: CatalogField): void {
   insertField(editor, { id: field.key, label: field.label }, field.kind === 'block' ? 'block' : 'field')
 }
 
-// -------------------------------------------------------- local sample preview
-const previewOpen = ref(false)
-const sampleOpen = ref(false)
-const previewHtml = ref('')
-let previewTimer: ReturnType<typeof setTimeout> | undefined
-
-watch([serializedBody, catalog, fields], () => {
-  if (previewTimer) clearTimeout(previewTimer)
-  previewTimer = setTimeout(() => {
-    previewTimer = undefined
-    previewHtml.value = renderSample(serializedBody.value, catalog.value, fields.value)
-  }, 400)
-}, { immediate: true, deep: true })
+// ------------------------------------------------------------------- preview
+const previewOpen = ref(true)
 
 onBeforeUnmount(() => {
-  if (previewTimer) clearTimeout(previewTimer)
   pendingImageEditor = null
 })
 </script>
@@ -355,45 +343,6 @@ onBeforeUnmount(() => {
       <PageHeader>
         <template #title>
           <UBreadcrumb :items="breadcrumb" />
-        </template>
-
-        <template v-if="template">
-          <div class="flex min-w-48 flex-col gap-1">
-            <UInput
-              v-model="name"
-              placeholder="Template name"
-              maxlength="200"
-              class="w-64"
-              :color="shownErrors.name ? 'error' : undefined"
-              @keydown.enter.prevent
-            />
-            <span v-if="shownErrors.name" class="text-xs text-error">{{ shownErrors.name }}</span>
-          </div>
-
-          <UTooltip v-if="defaultLocked" text="Make another template the default to change this">
-            <span class="inline-flex">
-              <USwitch v-model="isDefault" label="Default" disabled />
-            </span>
-          </UTooltip>
-          <USwitch v-else v-model="isDefault" label="Default" />
-
-          <div class="ms-auto flex flex-wrap items-center gap-2">
-            <UButton
-              color="neutral"
-              variant="outline"
-              icon="i-lucide-eye"
-              label="Preview with data"
-              @click="previewOpen = true"
-            />
-            <UButton
-              color="primary"
-              icon="i-lucide-save"
-              label="Save"
-              :loading="saving"
-              :disabled="!canSave"
-              @click="save"
-            />
-          </div>
         </template>
       </PageHeader>
     </template>
@@ -429,84 +378,104 @@ onBeforeUnmount(() => {
       />
 
       <template v-else-if="template">
-        <div class="grid items-start gap-4 md:grid-cols-[1fr_320px]">
-          <div class="flex min-w-0 flex-col gap-4">
-            <UAlert
-              v-if="shownErrors.body_html"
-              color="error"
-              icon="i-lucide-circle-alert"
-              :description="shownErrors.body_html"
-            />
-
-            <UCard :ui="{ root: 'overflow-visible', body: 'p-0' }">
-              <UEditor
-                ref="editorRef"
-                v-model="bodyHtml"
-                content-type="html"
-                :mention="false"
-                :image="TEMPLATE_IMAGE_OPTIONS"
-                :extensions="extensions"
-                :handlers="customHandlers"
-                placeholder="Write the invoice template. Type { for a field."
-                class="w-full"
+        <div class="flex flex-col gap-4">
+          <!-- 1. Title bar: what this template is called, whether it is the default, and Save. -->
+          <UCard :ui="{ body: 'p-4 sm:p-4' }">
+            <div class="flex flex-wrap items-start gap-x-6 gap-y-3">
+              <UFormField
+                label="Template name"
+                :error="shownErrors.name"
+                class="min-w-64 flex-1"
               >
-                <template #default="{ editor }">
-                  <UEditorToolbar
-                    :editor="editor"
-                    :items="toolbarItems"
-                    class="border-b border-muted px-3 py-1.5 overflow-x-auto"
-                  />
-                  <UEditorMentionMenu
-                    :editor="editor"
-                    char="{"
-                    :items="mentionMenuItems"
-                    :append-to="appendToBody"
-                  />
-                  <UEditorDragHandle :editor="editor" />
-                </template>
-              </UEditor>
-            </UCard>
-
-            <UCollapsible v-model:open="sampleOpen">
-              <UButton
-                color="neutral"
-                variant="outline"
-                icon="i-lucide-eye"
-                label="Sample preview"
-                trailing-icon="i-lucide-chevron-down"
-                block
-              />
-              <template #content>
-                <iframe
-                  sandbox=""
-                  :srcdoc="previewHtml"
-                  title="Sample preview"
-                  class="mt-2 w-full h-[420px] rounded-md ring ring-default"
+                <UInput
+                  v-model="name"
+                  placeholder="Template name"
+                  maxlength="200"
+                  class="w-full"
+                  :color="shownErrors.name ? 'error' : undefined"
+                  @keydown.enter.prevent
                 />
-              </template>
-            </UCollapsible>
+              </UFormField>
+
+              <UFormField
+                label="Default template"
+                :description="defaultLocked ? 'Make another template the default to change this' : 'Used by every client without a template of its own'"
+              >
+                <USwitch v-model="isDefault" :disabled="defaultLocked" aria-label="Default template" />
+              </UFormField>
+
+              <div class="flex items-center gap-3 self-end">
+                <UBadge v-if="dirty" color="warning" variant="subtle" label="Unsaved changes" />
+                <UButton
+                  color="primary"
+                  icon="i-lucide-save"
+                  label="Save"
+                  :loading="saving"
+                  :disabled="!canSave"
+                  @click="save"
+                />
+              </div>
+            </div>
+          </UCard>
+
+          <!-- 2. The editor on the left, the fields you can use on the right. -->
+          <div class="grid items-start gap-4 md:grid-cols-[1fr_320px]">
+            <div class="flex min-w-0 flex-col gap-4">
+              <UAlert
+                v-if="shownErrors.body_html"
+                color="error"
+                icon="i-lucide-circle-alert"
+                :description="shownErrors.body_html"
+              />
+
+              <UCard :ui="{ root: 'overflow-visible', body: 'p-0' }">
+                <UEditor
+                  ref="editorRef"
+                  v-model="bodyHtml"
+                  content-type="html"
+                  :mention="false"
+                  :image="TEMPLATE_IMAGE_OPTIONS"
+                  :extensions="extensions"
+                  :handlers="customHandlers"
+                  placeholder="Write the invoice template. Type { for a field."
+                  class="w-full"
+                >
+                  <template #default="{ editor }">
+                    <UEditorToolbar
+                      :editor="editor"
+                      :items="toolbarItems"
+                      class="border-b border-muted px-3 py-1.5 overflow-x-auto"
+                    />
+                    <UEditorMentionMenu
+                      :editor="editor"
+                      char="{"
+                      :items="mentionMenuItems"
+                      :append-to="appendToBody"
+                    />
+                    <UEditorDragHandle :editor="editor" />
+                  </template>
+                </UEditor>
+              </UCard>
+            </div>
+
+            <div class="flex min-w-0 flex-col gap-4">
+              <UAlert
+                v-if="shownErrors.fields"
+                color="error"
+                icon="i-lucide-circle-alert"
+                :description="shownErrors.fields"
+              />
+
+              <FieldsPanel v-model:fields="fields" :used-keys="usedKeys" />
+              <CatalogPanel :catalog="catalog" :loading="catalogPending" @insert="insertCatalogField" />
+            </div>
           </div>
 
-          <div class="flex min-w-0 flex-col gap-4">
-            <UAlert
-              v-if="shownErrors.fields"
-              color="error"
-              icon="i-lucide-circle-alert"
-              :description="shownErrors.fields"
-            />
-
-            <FieldsPanel v-model:fields="fields" :used-keys="usedKeys" />
-            <CatalogPanel :catalog="catalog" :loading="catalogPending" @insert="insertCatalogField" />
-          </div>
+          <!-- 3. The live preview, under everything else; open until you fold it. -->
+          <TemplatePreview v-model:open="previewOpen" :body="serializedBody" :fields="fields" />
         </div>
 
-        <PreviewSlideover
-          v-model:open="previewOpen"
-          :get-body="currentBody"
-          :fields="fields"
-        />
-
-        <input ref="fileInput" type="file" accept="image/*" class="hidden" @change="onImageFile">
+ type="file" accept="image/*" class="hidden" @change="onImageFile">
       </template>
     </template>
   </UDashboardPanel>
