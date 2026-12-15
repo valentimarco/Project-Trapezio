@@ -189,6 +189,7 @@ const columns: TableColumn<Client>[] = [
       icon: 'i-lucide-ellipsis-vertical',
       color: 'neutral',
       variant: 'ghost',
+      size: 'xs',
       'aria-label': `Actions for ${row.original.name}`,
     })),
   },
@@ -198,15 +199,11 @@ const columns: TableColumn<Client>[] = [
 <template>
   <UDashboardPanel id="clients">
     <template #header>
-      <PageHeader title="Clients">
-        <UBadge color="neutral" variant="subtle" :label="String(total)" />
-      </PageHeader>
-      <UDashboardToolbar>
-        <div class="flex flex-wrap items-center gap-3">
-          <UInput v-model="q" icon="i-lucide-search" placeholder="Search name…" class="max-w-xs" />
-          <USwitch v-model="rulesMissing" label="Rules missing" />
-        </div>
-      </UDashboardToolbar>
+      <PageHeader title="Clients" :count="total" />
+      <ListToolbar>
+        <UInput v-model="q" icon="i-lucide-search" placeholder="Search name…" class="w-60" />
+        <USwitch v-model="rulesMissing" label="Rules missing" />
+      </ListToolbar>
     </template>
 
     <template #body>

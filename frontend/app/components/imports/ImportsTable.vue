@@ -112,6 +112,7 @@ const columns: TableColumn<ImportListItem>[] = [
       icon: 'i-lucide-ellipsis-vertical',
       color: 'neutral',
       variant: 'ghost',
+      size: 'xs',
       'aria-label': `Actions for ${row.original.file_name}`,
       onClick: (e: Event) => e.stopPropagation(),
     })),

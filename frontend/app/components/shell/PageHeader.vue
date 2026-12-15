@@ -17,6 +17,8 @@ import { qk } from '~/utils/queryKeys'
  */
 defineProps<{
   title?: string
+  /** A total shown as a muted badge right after the title. */
+  count?: number
 }>()
 
 const { api, unwrap } = useApi()
@@ -40,12 +42,22 @@ function openNotifications() {
 <template>
   <UDashboardNavbar>
     <template #title>
-      <slot name="title">{{ title }}</slot>
+      <slot name="title">
+        {{ title }}
+        <UBadge
+          v-if="count !== undefined"
+          color="neutral"
+          variant="subtle"
+          class="ms-2 align-middle"
+          :label="String(count)"
+        />
+      </slot>
     </template>
 
     <slot />
 
     <template #right>
+      <slot name="actions" />
       <UTooltip text="Notifications">
         <UButton
           color="neutral"

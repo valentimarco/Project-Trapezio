@@ -193,10 +193,11 @@ const failedFilter = computed({
   <UDashboardPanel id="invoices">
     <template #header>
       <PageHeader title="Invoices" />
-      <UDashboardToolbar>
-        <div class="flex w-full flex-wrap items-center gap-3">
+      <ListToolbar>
+        <template #left>
           <UTabs v-model="activeTab" :items="tabs" :content="false" />
-          <div class="ms-auto flex flex-wrap items-center gap-3">
+        </template>
+
             <USelectMenu
               :model-value="clientId"
               v-model:search-term="clientSearch"
@@ -219,10 +220,10 @@ const failedFilter = computed({
             />
             <USwitch v-model="missingFilter" label="Has missing" />
             <USwitch v-model="failedFilter" label="Send failed" />
-          </div>
+        <template #below>
           <p v-if="clientFilterError" class="w-full text-error text-xs">{{ clientFilterError }}</p>
-        </div>
-      </UDashboardToolbar>
+        </template>
+      </ListToolbar>
     </template>
 
     <template #body>

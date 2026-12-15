@@ -95,14 +95,16 @@ const tabs = computed<TabsItem[]>(() => [
 <template>
   <UDashboardPanel id="imports">
     <template #header>
-      <PageHeader title="Imports" class="[&_[data-slot=center]]:flex [&_[data-slot=center]]:flex-1">
-        <div class="ms-auto">
+      <PageHeader title="Imports" :count="total">
+        <template #actions>
           <UButton icon="i-lucide-upload" label="Import" @click="importOpen = true" />
-        </div>
+        </template>
       </PageHeader>
-      <UDashboardToolbar>
-        <UTabs v-model="activeTab" :items="tabs" :content="false" class="w-full" />
-      </UDashboardToolbar>
+      <ListToolbar>
+        <template #left>
+          <UTabs v-model="activeTab" :items="tabs" :content="false" />
+        </template>
+      </ListToolbar>
     </template>
 
     <template #body>

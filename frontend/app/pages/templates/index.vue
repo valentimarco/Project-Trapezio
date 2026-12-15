@@ -169,6 +169,7 @@ const columns: TableColumn<InvoiceTemplate>[] = [
       icon: 'i-lucide-ellipsis-vertical',
       color: 'neutral',
       variant: 'ghost',
+      size: 'xs',
       'aria-label': `Actions for ${row.original.name}`,
     })),
   },
@@ -178,9 +179,8 @@ const columns: TableColumn<InvoiceTemplate>[] = [
 <template>
   <UDashboardPanel id="templates">
     <template #header>
-      <PageHeader title="Templates">
-        <div class="ms-auto flex items-center gap-2">
-          <UBadge color="neutral" variant="subtle" :label="String(total)" />
+      <PageHeader title="Templates" :count="total">
+        <template #actions>
           <UButton
             icon="i-lucide-plus"
             label="New template"
@@ -188,7 +188,7 @@ const columns: TableColumn<InvoiceTemplate>[] = [
             :disabled="creating"
             @click="createTemplate"
           />
-        </div>
+        </template>
       </PageHeader>
     </template>
 

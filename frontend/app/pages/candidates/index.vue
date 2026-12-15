@@ -162,6 +162,7 @@ const columns: TableColumn<Candidate>[] = [
       icon: 'i-lucide-ellipsis-vertical',
       color: 'neutral',
       variant: 'ghost',
+      size: 'xs',
       'aria-label': `Actions for ${nameOf(row.original)}`,
       onClick: (event: Event) => event.stopPropagation(),
     })),
@@ -172,12 +173,10 @@ const columns: TableColumn<Candidate>[] = [
 <template>
   <UDashboardPanel id="candidates">
     <template #header>
-      <PageHeader title="Candidates">
-        <UBadge color="neutral" variant="subtle" :label="String(total)" />
-      </PageHeader>
-      <UDashboardToolbar>
-        <UInput v-model="q" icon="i-lucide-search" placeholder="Search name…" class="max-w-xs" />
-      </UDashboardToolbar>
+      <PageHeader title="Candidates" :count="total" />
+      <ListToolbar>
+        <UInput v-model="q" icon="i-lucide-search" placeholder="Search name…" class="w-60" />
+      </ListToolbar>
     </template>
 
     <template #body>
