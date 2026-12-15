@@ -163,13 +163,15 @@ func registerBillingConfig(e *echo.Echo, d *db.DB) {
 			fields = parsed
 		}
 		if in.InvoiceID != nil {
-			// TODO(invoice phase): render with the real invoice data and
-			// "missing" markers once invoices exist.
-			return &apperr.Error{
-				Status:  http.StatusNotImplemented,
-				Code:    "not_implemented",
-				Message: "invoice preview with invoice_id is not implemented yet",
+			data, err := repository.Invoices{}.RenderData(c.Request().Context(), d.X, *in.InvoiceID)
+			if err != nil {
+				return mapErr(err)
 			}
+			data.BodyHTML = *in.BodyHTML
+			data.TemplateFields = fields
+			return c.JSON(http.StatusOK, map[string]string{
+				"html": repository.RenderInvoiceHTML(*data),
+			})
 		}
 		return c.JSON(http.StatusOK, map[string]string{
 			"html": renderSample(*in.BodyHTML, repository.TemplateCatalog, fields),

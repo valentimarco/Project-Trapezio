@@ -26,9 +26,10 @@ type env struct {
 func setup(t *testing.T) env {
 	t.Helper()
 	d := dbtest.New(t)
-	srv := httptest.NewServer(apphttp.NewServer(apphttp.Deps{Config: config.Config{}, DB: d}))
+	store := storage.NewLocal(t.TempDir())
+	srv := httptest.NewServer(apphttp.NewServer(apphttp.Deps{Config: config.Config{}, DB: d, Store: store}))
 	t.Cleanup(srv.Close)
-	return env{srv: srv, db: d, store: nil}
+	return env{srv: srv, db: d, store: store}
 }
 
 func (e env) do(t *testing.T, method, path, body string) (int, map[string]any) {
