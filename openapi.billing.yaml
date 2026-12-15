@@ -760,7 +760,7 @@ paths:
         - { name: active, in: query, schema: { type: boolean, default: false } }
         - name: unbilled
           in: query
-          description: "`true`: only placements whose start date has been reached and that are on no invoice yet (the success fees due but not invoiced)."
+          description: "`true`: only placements whose start date has been reached or is unknown (no start date) and that are on no invoice yet (the success fees due but not invoiced)."
           schema: { type: boolean, default: false }
         - $ref: "./openapi.yaml#/components/parameters/Limit"
         - $ref: "./openapi.yaml#/components/parameters/Offset"

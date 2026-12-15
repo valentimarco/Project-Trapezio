@@ -157,12 +157,12 @@ func runInTx(ctx context.Context, tx *db.Tx, runID uuid.UUID) error {
 	recalculated := map[uuid.UUID]bool{}
 	touched := map[uuid.UUID]bool{}
 
-	// (a) PLACEMENTS: unbilled placements whose start date is reached.
+	// (a) PLACEMENTS: unbilled placements whose start date is reached or unknown.
 	var placements []unbilledPlacement
 	if err := tx.X.NewQuery(`SELECT p.id, p.client_id, p.ral, p.fee_percentage,
 			ca.first_name || ' ' || ca.last_name AS candidate_name
 		FROM placements p JOIN candidates ca ON ca.id = p.candidate_id
-		WHERE p.start_date IS NOT NULL AND p.start_date <= current_date
+		WHERE (p.start_date IS NULL OR p.start_date <= current_date)
 		  AND NOT EXISTS (SELECT 1 FROM invoice_charges c WHERE c.placement_id = p.id)
 		ORDER BY p.client_id, p.start_date, p.id`).WithContext(ctx).All(&placements); err != nil {
 		return err

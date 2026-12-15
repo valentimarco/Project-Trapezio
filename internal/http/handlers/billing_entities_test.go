@@ -263,6 +263,7 @@ func TestPlacements_UnbilledFilter(t *testing.T) {
 	_, billed := e.do(t, "POST", "/placements", r.placementRoleAt("2026-01-01", "Dev", `,"start_date":"2020-01-01"`))
 	_, free := e.do(t, "POST", "/placements", r.placementRoleAt("2026-01-02", "Lead", `,"start_date":"2020-01-01"`))
 	_, future := e.do(t, "POST", "/placements", r.placementRoleAt("2026-01-03", "Manager", `,"start_date":"2999-01-01"`))
+	_, unknown := e.do(t, "POST", "/placements", r.placementRoleAt("2026-01-04", "Unknown start", ``))
 	var invID string
 	if err := e.db.SQL.QueryRow(`INSERT INTO invoices (client_id, kind) VALUES ($1,'placement') RETURNING id`, r.client).Scan(&invID); err != nil {
 		t.Fatal(err)
@@ -273,19 +274,23 @@ func TestPlacements_UnbilledFilter(t *testing.T) {
 	}
 	_, l := e.do(t, "GET", "/placements?unbilled=true", "")
 	items := l["items"].([]any)
-	if l["total"].(float64) != 1 || len(items) != 1 {
-		t.Fatalf("unbilled %v (free %v, future %v, billed %v)", l, free, future, billed)
+	if l["total"].(float64) != 2 || len(items) != 2 {
+		t.Fatalf("unbilled %v (free %v, unknown %v, future %v, billed %v)", l, free, unknown, future, billed)
 	}
-	if items[0].(map[string]any)["id"] != free["id"] {
-		t.Fatalf("unbilled item %v", items[0])
+	ids := map[string]bool{}
+	for _, it := range items {
+		ids[it.(map[string]any)["id"].(string)] = true
+	}
+	if !ids[free["id"].(string)] || !ids[unknown["id"].(string)] {
+		t.Fatalf("unbilled items %v", items)
 	}
 	_, l = e.do(t, "GET", "/placements?unbilled=false", "")
-	if l["total"].(float64) != 3 {
+	if l["total"].(float64) != 4 {
 		t.Fatalf("not unbilled %v", l)
 	}
 	// Combines with the other filters and total respects it.
 	_, l = e.do(t, "GET", "/placements?unbilled=true&client_id="+r.client, "")
-	if l["total"].(float64) != 1 {
+	if l["total"].(float64) != 2 {
 		t.Fatalf("unbilled+client %v", l)
 	}
 	_, l = e.do(t, "GET", "/placements?unbilled=true&candidate_id=0198a000-0000-7000-8000-000000000000", "")

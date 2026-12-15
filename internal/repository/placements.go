@@ -122,7 +122,8 @@ func (in PlacementInput) params() (dbx.Params, error) {
 }
 
 // PlacementFilter filters placement lists. Active reads the active_placements
-// view; Unbilled keeps placements that started and have no invoice charge yet.
+// view; Unbilled keeps placements whose start date is reached or unknown and
+// have no invoice charge yet.
 type PlacementFilter struct {
 	ClientID, CandidateID *uuid.UUID
 	Active, Unbilled      bool
@@ -155,7 +156,7 @@ func (Placements) List(ctx context.Context, b dbx.Builder, f PlacementFilter, p 
 	from := placementFrom(f.Active)
 	where := "({:client}::uuid IS NULL OR p.client_id = {:client}::uuid) AND ({:cand}::uuid IS NULL OR p.candidate_id = {:cand}::uuid)"
 	if f.Unbilled {
-		where += ` AND p.start_date IS NOT NULL AND p.start_date <= current_date
+		where += ` AND (p.start_date IS NULL OR p.start_date <= current_date)
 			AND NOT EXISTS (SELECT 1 FROM invoice_charges ch WHERE ch.placement_id = p.id)`
 	}
 	params := dbx.Params{"client": optUUID(f.ClientID), "cand": optUUID(f.CandidateID)}

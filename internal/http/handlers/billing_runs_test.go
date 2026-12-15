@@ -319,6 +319,10 @@ func TestBillingRuns_NeverTouchesIssuedOrPaid(t *testing.T) {
 		(client_id, candidate_id, account_manager_id, signed_at, start_date, ral, fee_percentage, role)
 		VALUES ($1,$2,$3,'2020-03-10','2020-03-15',NULL,15,'Due') RETURNING id`,
 		client, cand, am)
+	plUnknownStart := sqlInsertID(t, e, `INSERT INTO placements
+		(client_id, candidate_id, account_manager_id, signed_at, start_date, ral, fee_percentage, role)
+		VALUES ($1,$2,$3,'2020-04-10',NULL,NULL,15,'Unknown start') RETURNING id`,
+		client, cand, am)
 	issuedInv := sqlInsertID(t, e, `INSERT INTO invoices
 		(client_id, kind, status, missing, calculated_at, updated_at)
 		VALUES ($1,'placement','issued','[]'::jsonb,NULL,'2020-01-01T00:00:00Z') RETURNING id`, client)
@@ -355,11 +359,13 @@ func TestBillingRuns_NeverTouchesIssuedOrPaid(t *testing.T) {
 				id, status, missing, calc, updated)
 		}
 	}
-	// The due placement is on exactly one new open invoice.
-	var dueCount int
-	if err := e.db.SQL.QueryRow(`SELECT count(*) FROM invoice_charges WHERE placement_id = $1`, plDue).
-		Scan(&dueCount); err != nil || dueCount != 1 {
-		t.Fatalf("due placement charges = %d (%v)", dueCount, err)
+	// The due placement and the one with an unknown start date are on the new open invoice.
+	for name, id := range map[string]string{"due": plDue, "unknown start": plUnknownStart} {
+		var n int
+		if err := e.db.SQL.QueryRow(`SELECT count(*) FROM invoice_charges WHERE placement_id = $1`, id).
+			Scan(&n); err != nil || n != 1 {
+			t.Fatalf("%s placement charges = %d (%v)", name, n, err)
+		}
 	}
 }
 

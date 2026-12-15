@@ -7,8 +7,9 @@ import { qk } from '~/utils/queryKeys'
 
 /**
  * The candidates a client can be billed for, as a checklist: the unbilled
- * placements (`GET /placements?unbilled=true`, the success fees due but on
- * no invoice yet), each with the candidate's name and role, the start date,
+ * placements (`GET /placements?unbilled=true`, those whose start date has
+ * been reached or is unknown and that are on no invoice yet), each with the
+ * candidate's name and role, the start date,
  * the RAL (or a "RAL missing" warning) and the fee percentage. Money and
  * percentages are the backend's strings, formatted for display only.
  *

@@ -247,7 +247,7 @@ async function submit(): Promise<void> {
           <UFormField
             label="Candidates"
             name="placement_ids"
-            help="Active and past placements not yet invoiced"
+            help="Placements not yet invoiced (start date reached or unknown)"
             :error="errors.placement_ids"
           >
             <div class="flex flex-col gap-3">
