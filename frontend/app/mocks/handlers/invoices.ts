@@ -6,8 +6,9 @@ import type { MockDb, MockDeps } from '../db'
 import { currentEpoch } from '../epoch'
 import { fixtureInvoicePdf } from '../fixtures/invoicePdf'
 import { CH_D3, INV_D } from '../fixtures/invoices'
-import { applyFill, buildManualInvoice, computeMissing, renderManualPreview, statusFor } from '../manualInvoice'
-import type { Invoice, InvoiceCharge, InvoiceTemplate } from '~/types'
+import { applyFill, buildManualInvoice, buildPlacementCharge, buildSubscriptionCharge, computeMissing, kindFor, renderManualPreview, statusFor, sumCharges } from '../manualInvoice'
+import type { PlacementLine } from '../manualInvoice'
+import type { Invoice, InvoiceCharge, InvoiceTemplate, Placement } from '~/types'
 import { corsHeaders, errorJson, intParam, preflight } from './passthrough'
 
 /**
@@ -18,8 +19,10 @@ import { corsHeaders, errorJson, intParam, preflight } from './passthrough'
  * current_value, the paid flag), and emits the contract's events.
  *
  * The exception is an invoice built by `POST /invoices` (`created`): its
- * missing items, status and preview are derived from the client's template
- * and the submitted values (see `manualInvoice.ts`).
+ * charges, total, kind, missing items, status and preview are derived from
+ * the placements and the subscription it names, and change with them
+ * through `POST`/`DELETE /invoices/{id}/placements` (see
+ * `manualInvoice.ts`).
  *
  * The charges surface is deliberately scripted: only Delta's `POST` has
  * a next state (`afterChargeAdd`); every other charge mutation answers
@@ -28,6 +31,116 @@ import { corsHeaders, errorJson, intParam, preflight } from './passthrough'
 
 function nowIso(): string {
   return new Date().toISOString()
+}
+
+/** The real API's page cap for the placements a create or an add names, and the safety cap for its pages. */
+const REAL_PAGE = 200
+const MAX_PLACEMENT_PAGES = 10
+
+/** What the mock needs of a real subscription row. */
+interface RealSubscription {
+  id: string
+  amount: string
+  status: string
+}
+
+/** A field error of the contract's `422 validation_failed`. */
+interface FieldErrorBody {
+  field: string
+  rule: string
+  message: string
+}
+
+/**
+ * The client's placements for the ids a request names, from the real API.
+ * The real rows carry no names here, so each candidate is looked up with
+ * `GET /candidates/{id}` (cached per call). Null when the real API could
+ * not be read.
+ */
+async function loadPlacementLines(
+  deps: MockDeps,
+  request: Request,
+  clientId: string,
+  ids: Set<string>,
+): Promise<Map<string, PlacementLine> | null> {
+  const rows = new Map<string, Placement>()
+  let offset = 0
+  for (let page = 0; page < MAX_PLACEMENT_PAGES; page++) {
+    const url = new URL('/placements', request.url)
+    url.searchParams.set('client_id', clientId)
+    url.searchParams.set('limit', String(REAL_PAGE))
+    url.searchParams.set('offset', String(offset))
+    let res: Response
+    try {
+      res = await deps.realFetch(new Request(url.toString()))
+    } catch {
+      return null
+    }
+    if (!res.ok) return null
+    const body = await res.json() as { items?: Placement[], total?: number }
+    const items = Array.isArray(body.items) ? body.items : []
+    for (const row of items) {
+      if (ids.has(row.id)) rows.set(row.id, row)
+    }
+    offset += items.length
+    if (items.length === 0 || rows.size === ids.size || offset >= (body.total ?? offset)) break
+  }
+
+  const names = new Map<string, string>()
+  for (const row of rows.values()) {
+    if (names.has(row.candidate_id)) continue
+    let name = row.candidate_id.slice(0, 8)
+    try {
+      const res = await deps.realFetch(new Request(new URL('/candidates/' + row.candidate_id, request.url)))
+      if (res.ok) {
+        const body = await res.json() as { first_name?: unknown, last_name?: unknown }
+        const full = [body.first_name, body.last_name]
+          .filter((part): part is string => typeof part === 'string' && part !== '')
+          .join(' ')
+        if (full !== '') name = full
+      }
+    } catch {
+      // The line still renders with the short candidate id.
+    }
+    names.set(row.candidate_id, name)
+  }
+
+  const lines = new Map<string, PlacementLine>()
+  for (const row of rows.values()) {
+    lines.set(row.id, {
+      id: row.id,
+      candidate_name: names.get(row.candidate_id) ?? row.candidate_id.slice(0, 8),
+      ral: row.ral,
+      fee_percentage: row.fee_percentage,
+    })
+  }
+  return lines
+}
+
+/** The client's first `active` subscription, or null (also when the real API could not be read). */
+async function loadActiveSubscription(deps: MockDeps, request: Request, clientId: string): Promise<RealSubscription | null> {
+  try {
+    const url = new URL('/subscriptions', request.url)
+    url.searchParams.set('client_id', clientId)
+    url.searchParams.set('limit', '50')
+    const res = await deps.realFetch(new Request(url.toString()))
+    if (!res.ok) return null
+    const body = await res.json() as { items?: RealSubscription[] }
+    return (body.items ?? []).find(subscription => subscription.status === 'active') ?? null
+  } catch {
+    return null
+  }
+}
+
+/** Every placement already on an invoice (any scenario's charges). */
+function billedPlacementIds(db: MockDb): Set<string> {
+  const ids = new Set<string>()
+  for (const scenario of Object.values(db.scenarios)) {
+    for (const charge of scenario.current.charges ?? []) {
+      if (charge.placement_id) ids.add(charge.placement_id)
+    }
+  }
+  return ids
 }
 
 /** The template an invoice renders with: its own, else the default one, else the first. */
@@ -93,6 +206,31 @@ export function createInvoiceHandlers(deps: MockDeps): HttpHandler[] {
   function emitInvoiceChanged(id: string, dashboard = true): void {
     mockEmit(changedEvent('invoices', [id]))
     if (dashboard) mockEmit(changedEvent('dashboard'))
+  }
+
+  /**
+   * Rebuilds a created invoice after its candidates changed: the total,
+   * the kind, the missing items, the status and the preview all follow the
+   * charges. Null when the invoice has no template to render with.
+   */
+  function applyChargeChange(db: MockDb, id: string, charges: InvoiceCharge[]): Invoice | null {
+    const scenario = db.scenarios[id]
+    if (!scenario) return null
+    const template = resolveTemplate(db, scenario.current.template_id)
+    if (!template) return null
+    const invoice: Invoice = {
+      ...scenario.current,
+      charges,
+      total: sumCharges(charges),
+      kind: kindFor(charges),
+      updated_at: nowIso(),
+    }
+    const configured = db.rules[invoice.client_id]?.configured ?? false
+    const missing = computeMissing(invoice, template, configured)
+    const next: Invoice = { ...invoice, missing, status: statusFor(missing) }
+    scenario.current = next
+    scenario.previewHtml = renderManualPreview({ invoice: next, template, agencyName: db.settings.agency_name ?? 'Agency' })
+    return next
   }
 
   /** The delayed send transition: swap the outcome snapshot, then notify. No-ops unless this exact send is still pending in the same db epoch. */
@@ -175,12 +313,19 @@ export function createInvoiceHandlers(deps: MockDeps): HttpHandler[] {
     }),
 
     // --------------------------------------------------------- create by hand
-    // A `manual` invoice for a client: no lines, the client's template, and
-    // the missing items/status/preview derived from it (the one computed case).
+    // An invoice for a client, billed from the placements it names and,
+    // optionally, the client's active subscription. Its charges, total,
+    // kind, missing items, status and preview are derived from them (the
+    // one computed case).
     http.post('*/invoices', async ({ request }) => {
       const db = deps.db()
-      const input = await request.json() as { client_id?: unknown; billing_date?: unknown }
-      const errors: { field: string, rule: string, message: string }[] = []
+      const input = await request.json() as {
+        client_id?: unknown
+        billing_date?: unknown
+        placement_ids?: unknown
+        include_subscription?: unknown
+      }
+      const errors: FieldErrorBody[] = []
       if (typeof input?.client_id !== 'string' || input.client_id === '') {
         errors.push({ field: 'client_id', rule: 'required', message: 'A client is required' })
       }
@@ -188,10 +333,22 @@ export function createInvoiceHandlers(deps: MockDeps): HttpHandler[] {
         && (typeof input.billing_date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(input.billing_date))) {
         errors.push({ field: 'billing_date', rule: 'format', message: 'billing_date must be a YYYY-MM-DD date' })
       }
+      let placementIds: string[] = []
+      if (input?.placement_ids !== undefined) {
+        if (!Array.isArray(input.placement_ids) || !input.placement_ids.every(id => typeof id === 'string' && id !== '')) {
+          errors.push({ field: 'placement_ids', rule: 'format', message: 'placement_ids must be a list of placement ids' })
+        } else {
+          placementIds = [...new Set(input.placement_ids as string[])]
+        }
+      }
+      if (input?.include_subscription !== undefined && typeof input.include_subscription !== 'boolean') {
+        errors.push({ field: 'include_subscription', rule: 'format', message: 'include_subscription must be true or false' })
+      }
       if (errors.length > 0) return errorJson(request, 422, 'validation_failed', 'Invalid invoice', errors)
 
       const clientId = input.client_id as string
       const billingDate = typeof input.billing_date === 'string' ? input.billing_date : null
+      const includeSubscription = input.include_subscription === true
 
       // A fixture client is in the db; a real one is looked up through the real API.
       let clientName: string | undefined = db.clients[clientId]?.name
@@ -213,7 +370,51 @@ export function createInvoiceHandlers(deps: MockDeps): HttpHandler[] {
       const template = resolveTemplate(db, rules?.template_id ?? null)
       if (!template) return errorJson(request, 422, 'validation_failed', 'No invoice template is available')
 
+      // The candidates: placements of this client that no invoice bills yet.
+      const lines = placementIds.length > 0
+        ? await loadPlacementLines(deps, request, clientId, new Set(placementIds))
+        : new Map<string, PlacementLine>()
+      if (lines === null) {
+        return errorJson(request, 422, 'validation_failed', 'Invalid invoice', [{
+          field: 'placement_ids',
+          rule: 'invalid_reference',
+          message: 'The client placements could not be loaded',
+        }])
+      }
+      const billed = billedPlacementIds(db)
+      const placementErrors = placementIds.flatMap((placementId): FieldErrorBody[] => {
+        if (billed.has(placementId)) {
+          return [{ field: 'placement_ids', rule: 'duplicate', message: `Placement ${placementId} is already on an invoice` }]
+        }
+        if (!lines.has(placementId)) {
+          return [{ field: 'placement_ids', rule: 'invalid_reference', message: `Placement ${placementId} is not a placement of this client` }]
+        }
+        return []
+      })
+      if (placementErrors.length > 0) return errorJson(request, 422, 'validation_failed', 'Invalid invoice', placementErrors)
+
+      // The optional monthly subscription: the client's first active one.
+      const subscription = includeSubscription ? await loadActiveSubscription(deps, request, clientId) : null
+      if (includeSubscription && subscription === null) {
+        return errorJson(request, 422, 'validation_failed', 'Invalid invoice', [{
+          field: 'include_subscription',
+          rule: 'not_found',
+          message: 'The client has no active subscription',
+        }])
+      }
+
       const invoice = buildManualInvoice({ clientId, clientName, billingDate, templateId: template.id, configured })
+      const now = nowIso()
+      const charges: InvoiceCharge[] = [
+        ...placementIds
+          .map(placementId => lines.get(placementId))
+          .filter((line): line is PlacementLine => line !== undefined)
+          .map(line => buildPlacementCharge({ invoiceId: invoice.id, placement: line, now })),
+        ...(subscription !== null ? [buildSubscriptionCharge({ invoiceId: invoice.id, subscription, now })] : []),
+      ]
+      invoice.charges = charges
+      invoice.total = sumCharges(charges)
+      invoice.kind = kindFor(charges)
       const missing = computeMissing(invoice, template, configured)
       invoice.missing = missing
       invoice.status = statusFor(missing)
@@ -222,6 +423,86 @@ export function createInvoiceHandlers(deps: MockDeps): HttpHandler[] {
       saveDb(db)
       emitInvoiceChanged(invoice.id)
       return HttpResponse.json(invoice, { status: 201, headers: corsHeaders(request) })
+    }),
+
+    // ------------------------------------------------- candidates on the bill
+    // A created invoice's candidates can change until it is sent: add more
+    // of the client's placements, or drop one (its charge goes with it).
+    // Only a `created` invoice knows how to rebuild itself; everything
+    // else says so instead of pretending to recalculate. These two sit
+    // before the `/invoices/{id}` handlers so no broader path can shadow them.
+    http.post('*/invoices/:id/placements', async ({ request, params }) => {
+      const db = deps.db()
+      const id = String(params.id ?? '')
+      const scenario = db.scenarios[id]
+      if (!scenario) return errorJson(request, 404, 'not_found', 'Invoice not found')
+      if (!scenario.created) return errorJson(request, 409, 'mock_not_scripted', 'Not scripted in the mock')
+      const current = scenario.current
+      if (current.status !== 'blocked' && current.status !== 'ready_for_review') {
+        return errorJson(request, 409, 'wrong_state', 'Only a blocked or ready-for-review invoice can add candidates', { status: current.status })
+      }
+      const input = await request.json() as { placement_ids?: unknown }
+      if (!Array.isArray(input?.placement_ids) || input.placement_ids.length === 0
+        || !input.placement_ids.every(value => typeof value === 'string' && value !== '')) {
+        return errorJson(request, 422, 'validation_failed', 'Invalid placements', [{
+          field: 'placement_ids',
+          rule: 'required',
+          message: 'At least one placement is required',
+        }])
+      }
+      const placementIds = [...new Set(input.placement_ids as string[])]
+      const lines = await loadPlacementLines(deps, request, current.client_id, new Set(placementIds))
+      if (lines === null) {
+        return errorJson(request, 422, 'validation_failed', 'Invalid placements', [{
+          field: 'placement_ids',
+          rule: 'invalid_reference',
+          message: 'The client placements could not be loaded',
+        }])
+      }
+      const billed = billedPlacementIds(db)
+      const placementErrors = placementIds.flatMap((placementId): FieldErrorBody[] => {
+        if (billed.has(placementId)) {
+          return [{ field: 'placement_ids', rule: 'duplicate', message: `Placement ${placementId} is already on an invoice` }]
+        }
+        if (!lines.has(placementId)) {
+          return [{ field: 'placement_ids', rule: 'invalid_reference', message: `Placement ${placementId} is not a placement of this client` }]
+        }
+        return []
+      })
+      if (placementErrors.length > 0) return errorJson(request, 422, 'validation_failed', 'Invalid placements', placementErrors)
+
+      const now = nowIso()
+      const added = placementIds
+        .map(placementId => lines.get(placementId))
+        .filter((line): line is PlacementLine => line !== undefined)
+        .map(line => buildPlacementCharge({ invoiceId: id, placement: line, now }))
+      const updated = applyChargeChange(db, id, [...(current.charges ?? []), ...added])
+      if (!updated) return errorJson(request, 422, 'validation_failed', 'No invoice template is available')
+      saveDb(db)
+      emitInvoiceChanged(id)
+      return HttpResponse.json(updated, { headers: corsHeaders(request) })
+    }),
+
+    http.delete('*/invoices/:id/placements/:placementId', ({ request, params }) => {
+      const db = deps.db()
+      const id = String(params.id ?? '')
+      const scenario = db.scenarios[id]
+      if (!scenario) return errorJson(request, 404, 'not_found', 'Invoice not found')
+      if (!scenario.created) return errorJson(request, 409, 'mock_not_scripted', 'Not scripted in the mock')
+      const current = scenario.current
+      if (current.status !== 'blocked' && current.status !== 'ready_for_review') {
+        return errorJson(request, 409, 'wrong_state', 'Only a blocked or ready-for-review invoice can change its candidates', { status: current.status })
+      }
+      const placementId = String(params.placementId ?? '')
+      const charges = current.charges ?? []
+      if (!charges.some(charge => charge.placement_id === placementId)) {
+        return errorJson(request, 404, 'not_found', 'The placement is not on this invoice')
+      }
+      const updated = applyChargeChange(db, id, charges.filter(charge => charge.placement_id !== placementId))
+      if (!updated) return errorJson(request, 422, 'validation_failed', 'No invoice template is available')
+      saveDb(db)
+      emitInvoiceChanged(id)
+      return HttpResponse.json(updated, { headers: corsHeaders(request) })
     }),
 
     // ------------------------------------------------------------- the item
@@ -479,6 +760,8 @@ export function createInvoiceHandlers(deps: MockDeps): HttpHandler[] {
     http.options('*/invoices/:id/charges', ({ request }) => preflight(request)),
     http.options('*/invoices/:id/charges/:chargeId', ({ request }) => preflight(request)),
     http.options('*/invoices/:id/charges/:chargeId/reset', ({ request }) => preflight(request)),
+    http.options('*/invoices/:id/placements', ({ request }) => preflight(request)),
+    http.options('*/invoices/:id/placements/:placementId', ({ request }) => preflight(request)),
     http.options('*/invoices/:id/send', ({ request }) => preflight(request)),
     http.options('*/invoices/:id/mark-paid', ({ request }) => preflight(request)),
     http.options('*/invoices/:id/mark-unpaid', ({ request }) => preflight(request)),

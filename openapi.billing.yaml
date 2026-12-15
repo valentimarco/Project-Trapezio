@@ -374,13 +374,21 @@ paths:
       tags: [invoices]
       summary: Create an invoice by hand
       description: |
-        Creates a `manual` invoice without lines for the client. It renders
-        with the client's template (the client rule set's `template_id`,
-        else the default template). `missing` is computed as for any
-        invoice: a `client:<id>:rules` `client_setup` item when the client
-        has no saved rules, plus one `fields.<key>` `invoice_field` item for
-        every required template field. Status is `blocked` when anything is
-        missing, else `ready_for_review`.
+        Creates an invoice for the client from the candidates to bill and,
+        optionally, the client's monthly subscription: the `kind` is
+        `placement` with only placements, `subscription` with only the
+        subscription, `both` with both, and `manual` (no lines) with neither.
+        It renders with the client's template (the client rule set's
+        `template_id`, else the default template). `missing` is computed as
+        for any invoice: a `client:<id>:rules` `client_setup` item when the
+        client has no saved rules, one `fields.<key>` `invoice_field` item for
+        every required template field, and a `placement:<id>:ral`
+        `owned_field` item for every billed candidate whose RAL is still
+        unknown. Status is `blocked` when anything is missing, else
+        `ready_for_review`. A placement that does not belong to the client or
+        is already on an invoice is `422` (`details`: FieldError with
+        `field` = `placement_ids`); `include_subscription` is `422` when the
+        client has no `active` subscription.
       requestBody:
         required: true
         content:
@@ -563,6 +571,54 @@ paths:
               schema: { $ref: "#/components/schemas/Invoice" }
         "404": { $ref: "./openapi.yaml#/components/responses/Error" }
         "409": { $ref: "./openapi.yaml#/components/responses/Error" }
+  /invoices/{id}/placements:
+    parameters: [{ $ref: "./openapi.yaml#/components/parameters/Id" }]
+    post:
+      operationId: addInvoicePlacements
+      tags: [invoices]
+      summary: Add the candidates to bill
+      description: |
+        Only `blocked` or `ready_for_review` (`409 wrong_state` otherwise).
+        One `placement` charge per chosen placement; `total`, `kind` and
+        `missing` are recomputed with them. A placement that is not the
+        invoice's client's, or that is already on an invoice, is `422`
+        (`details`: FieldError with `field` = `placement_ids`). The invoice
+        is returned after the change.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/InvoicePlacementsInput" }
+      responses:
+        "200":
+          description: The invoice after the change
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Invoice" }
+        "404": { $ref: "./openapi.yaml#/components/responses/Error" }
+        "409": { $ref: "./openapi.yaml#/components/responses/Error" }
+        "422": { $ref: "./openapi.yaml#/components/responses/Error" }
+  /invoices/{id}/placements/{placementId}:
+    parameters:
+      - $ref: "./openapi.yaml#/components/parameters/Id"
+      - { name: placementId, in: path, required: true, schema: { type: string, format: uuid } }
+    delete:
+      operationId: removeInvoicePlacement
+      tags: [invoices]
+      summary: Stop billing a candidate on this invoice
+      description: |
+        Removes that placement's charge; the candidate goes back to the
+        unbilled placements. Only `blocked` or `ready_for_review`
+        (`409 wrong_state` otherwise). The invoice is returned after the
+        change.
+      responses:
+        "200":
+          description: The invoice after the change
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Invoice" }
+        "404": { $ref: "./openapi.yaml#/components/responses/Error" }
+        "409": { $ref: "./openapi.yaml#/components/responses/Error" }
   /invoices/{id}/send:
     parameters: [{ $ref: "./openapi.yaml#/components/parameters/Id" }]
     post:
@@ -701,6 +757,10 @@ paths:
         - { name: client_id, in: query, schema: { type: string, format: uuid } }
         - { name: candidate_id, in: query, schema: { type: string, format: uuid } }
         - { name: active, in: query, schema: { type: boolean, default: false } }
+        - name: unbilled
+          in: query
+          description: "`true`: only placements whose start date has been reached and that are on no invoice yet (the success fees due but not invoiced)."
+          schema: { type: boolean, default: false }
         - $ref: "./openapi.yaml#/components/parameters/Limit"
         - $ref: "./openapi.yaml#/components/parameters/Offset"
       responses:
@@ -1200,6 +1260,22 @@ components:
       properties:
         client_id: { type: string, format: uuid }
         billing_date: { oneOf: [{ $ref: "./openapi.yaml#/components/schemas/Date" }, { type: "null" }] }
+        placement_ids:
+          type: array
+          description: The candidates to bill, one `placement` charge each.
+          items: { type: string, format: uuid }
+        include_subscription:
+          type: boolean
+          description: "`true`: add the client's `active` subscription as a `subscription` charge."
+    InvoicePlacementsInput:
+      type: object
+      required: [placement_ids]
+      additionalProperties: false
+      properties:
+        placement_ids:
+          type: array
+          minItems: 1
+          items: { type: string, format: uuid }
 
     # -------------------------------------------------------------- clients
     Client:

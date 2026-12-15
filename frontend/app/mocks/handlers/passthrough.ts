@@ -3,7 +3,7 @@ import type { HttpHandler } from 'msw'
 import { saveDb } from '../db'
 import type { MockDb } from '../db'
 import { fixtureClients } from '../fixtures/clients'
-import type { Client, Notification, Placement } from '~/types'
+import type { Client, Notification, Placement, PlacementWithNames } from '~/types'
 
 /** Everything the pass-through handlers need from the outside world. */
 export interface PassthroughDeps {
@@ -239,6 +239,18 @@ export function createPassthroughHandlers(deps: PassthroughDeps): HttpHandler[] 
     return name
   }
 
+  /** The rows the billing contract serves: each real placement plus the names it references. */
+  async function decoratePlacements(rows: Placement[], origin: string): Promise<PlacementWithNames[]> {
+    return Promise.all(rows.map(async (p) => {
+      const [clientName, candidateName, accountManagerName] = await Promise.all([
+        joinName('clients', p.client_id, b => (typeof b.name === 'string' ? b.name : ''), origin),
+        joinName('candidates', p.candidate_id, b => [b.first_name, b.last_name].filter(v => typeof v === 'string' && v).join(' '), origin),
+        joinName('account-managers', p.account_manager_id, b => (typeof b.name === 'string' ? b.name : ''), origin),
+      ])
+      return { ...p, client_name: clientName, candidate_name: candidateName, account_manager_name: accountManagerName }
+    }))
+  }
+
   return [
     // -------------------------------------------------------------- clients
     http.get('*/clients', async ({ request }) => {
@@ -358,20 +370,57 @@ export function createPassthroughHandlers(deps: PassthroughDeps): HttpHandler[] 
     // Names joined from real GETs, cached per id — the only thing the
     // billing contract adds here (PlacementWithNames).
     http.get('*/placements', async ({ request }) => {
+      const url = new URL(request.url)
+      const cors = corsHeaders(request)
+
+      // `unbilled`: the success fees that are due but on no invoice yet.
+      // The real API cannot answer it, so every page is read for the other
+      // filters and the filtered list is paged here.
+      if (url.searchParams.get('unbilled') === 'true') {
+        const all: Placement[] = []
+        let offset = 0
+        for (let page = 0; page < MAX_PAGES; page++) {
+          const next = new URL(request.url)
+          next.searchParams.delete('unbilled')
+          next.searchParams.set('limit', String(REAL_PAGE))
+          next.searchParams.set('offset', String(offset))
+          const res = await realRes(deps, new Request(next.toString()))
+          if (!res) return HttpResponse.error()
+          if (!res.ok) return relay(res, request)
+          const body = await res.json() as { items?: Placement[]; total?: number }
+          const items = body.items ?? []
+          all.push(...items)
+          offset += items.length
+          if (items.length === 0 || offset >= (body.total ?? all.length)) break
+        }
+        const today = new Date().toISOString().slice(0, 10)
+        const billed = new Set<string>()
+        for (const scenario of Object.values(deps.db().scenarios)) {
+          for (const charge of scenario.current.charges ?? []) {
+            if (charge.placement_id) billed.add(charge.placement_id)
+          }
+        }
+        const unbilled = all.filter(placement =>
+          typeof placement.start_date === 'string'
+          && placement.start_date !== ''
+          && placement.start_date <= today
+          && !billed.has(placement.id),
+        )
+        const limit = intParam(url, 'limit', 50)
+        const start = intParam(url, 'offset', 0)
+        const rows = unbilled.slice(start, start + limit)
+        return HttpResponse.json(
+          { items: await decoratePlacements(rows, url.origin), total: unbilled.length },
+          { headers: cors },
+        )
+      }
+
       const res = await realRes(deps, request)
       if (!res) return HttpResponse.error()
       if (!res.ok) return relay(res, request)
       const body = await res.json() as { items?: Placement[]; total?: number }
-      const origin = new URL(request.url).origin
-      const items = await Promise.all((body.items ?? []).map(async p => {
-        const [clientName, candidateName, accountManagerName] = await Promise.all([
-          joinName('clients', p.client_id, b => (typeof b.name === 'string' ? b.name : ''), origin),
-          joinName('candidates', p.candidate_id, b => [b.first_name, b.last_name].filter(v => typeof v === 'string' && v).join(' '), origin),
-          joinName('account-managers', p.account_manager_id, b => (typeof b.name === 'string' ? b.name : ''), origin),
-        ])
-        return { ...p, client_name: clientName, candidate_name: candidateName, account_manager_name: accountManagerName }
-      }))
-      return HttpResponse.json({ items, total: body.total ?? items.length }, { headers: corsHeaders(request) })
+      const items = await decoratePlacements(body.items ?? [], url.origin)
+      return HttpResponse.json({ items, total: body.total ?? items.length }, { headers: cors })
     }),
 
     // -------------------------------------------------------- notifications

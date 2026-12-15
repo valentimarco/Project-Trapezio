@@ -362,6 +362,59 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/invoices/{id}/placements": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Add the candidates to bill
+         * @description Only `blocked` or `ready_for_review` (`409 wrong_state` otherwise).
+         *     One `placement` charge per chosen placement; `total`, `kind` and
+         *     `missing` are recomputed with them. A placement that is not the
+         *     invoice's client's, or that is already on an invoice, is `422`
+         *     (`details`: FieldError with `field` = `placement_ids`). The invoice
+         *     is returned after the change.
+         */
+        post: operations["addInvoicePlacements"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/invoices/{id}/placements/{placementId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+                placementId: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Stop billing a candidate on this invoice
+         * @description Removes that placement's charge; the candidate goes back to the
+         *     unbilled placements. Only `blocked` or `ready_for_review`
+         *     (`409 wrong_state` otherwise). The invoice is returned after the
+         *     change.
+         */
+        delete: operations["removeInvoicePlacement"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/invoices/{id}/send": {
         parameters: {
             query?: never;
@@ -990,6 +1043,13 @@ export interface components {
             client_id: string;
             /** Format: date */
             billing_date?: components["schemas"]["Date"] | null;
+            /** @description The candidates to bill, one `placement` charge each. */
+            placement_ids?: string[];
+            /** @description `true`: add the client's `active` subscription as a `subscription` charge. */
+            include_subscription?: boolean;
+        };
+        InvoicePlacementsInput: {
+            placement_ids: string[];
         };
         Client: {
             /** Format: uuid */
@@ -1952,6 +2012,60 @@ export interface operations {
             409: components["responses"]["Error"];
         };
     };
+    addInvoicePlacements: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["InvoicePlacementsInput"];
+            };
+        };
+        responses: {
+            /** @description The invoice after the change */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Invoice"];
+                };
+            };
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+            422: components["responses"]["Error"];
+        };
+    };
+    removeInvoicePlacement: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+                placementId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The invoice after the change */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Invoice"];
+                };
+            };
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+        };
+    };
     sendInvoice: {
         parameters: {
             query?: never;
@@ -2135,6 +2249,8 @@ export interface operations {
                 client_id?: string;
                 candidate_id?: string;
                 active?: boolean;
+                /** @description `true`: only placements whose start date has been reached and that are on no invoice yet (the success fees due but not invoiced). */
+                unbilled?: boolean;
                 limit?: components["parameters"]["Limit"];
                 offset?: components["parameters"]["Offset"];
             };

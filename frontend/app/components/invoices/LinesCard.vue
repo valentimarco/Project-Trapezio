@@ -1,27 +1,33 @@
 <script setup lang="ts">
 import { h, resolveComponent } from 'vue'
+import { useQueryCache, type EntryKey } from '@pinia/colada'
 import type { DropdownMenuItem, TableColumn } from '@nuxt/ui'
 import type { Invoice, InvoiceCharge } from '~/types'
 import { ApiError } from '~/utils/apiError'
 import { formatMoney } from '~/utils/format'
 import { invoiceActions } from '~/utils/invoice'
+import { qk } from '~/utils/queryKeys'
 import { useInvoiceActionError, useInvoiceWrite } from '~/composables/useInvoiceEditor'
 
 /**
  * The invoice's lines: each charge's description, the backend's own
  * calculation text, its amount (formatted, never derived), an "overridden"
- * badge and a row menu (Edit / Reset override / Remove for manual lines).
- * Every menu action is disabled unless `editLines` is allowed. There is no
- * "Add line" yet: manual lines are not offered in this version.
+ * badge and a row menu (Edit / Reset override / Remove for manual lines /
+ * Remove candidate for placement lines) plus an "Add candidate" footer
+ * button opening the placement picker. Every action is disabled unless
+ * `editLines` is allowed, and adding candidates needs an invoice the mock
+ * created (the others answer `409 mock_not_scripted`).
  */
 const props = defineProps<{
   invoice: Invoice
 }>()
 
 const { billing, unwrap } = useApi()
+const queryCache = useQueryCache()
 const writeInvoice = useInvoiceWrite()
 const reportError = useInvoiceActionError(() => props.invoice.id)
 const toast = useToast()
+const confirm = useConfirm()
 
 const UBadge = resolveComponent('UBadge')
 const UButton = resolveComponent('UButton')
@@ -32,11 +38,17 @@ const canEdit = computed(() => invoiceActions(props.invoice).editLines)
 
 const chargeOpen = ref(false)
 const editing = ref<InvoiceCharge | null>(null)
+const addOpen = ref(false)
 
 function openEdit(charge: InvoiceCharge): void {
   if (!canEdit.value) return
   editing.value = charge
   chargeOpen.value = true
+}
+
+function openAdd(): void {
+  if (!canEdit.value) return
+  addOpen.value = true
 }
 
 const resettingId = ref<string | null>(null)
@@ -54,6 +66,34 @@ async function resetOverride(charge: InvoiceCharge): Promise<void> {
     reportError(err)
   } finally {
     resettingId.value = null
+  }
+}
+
+// -- remove a candidate: its placement charge goes, back to the picker -----
+const removingCandidate = ref<string | null>(null)
+
+async function removeCandidate(charge: InvoiceCharge): Promise<void> {
+  const placementId = charge.placement_id
+  if (!canEdit.value || !placementId || removingCandidate.value !== null) return
+  const confirmed = await confirm({
+    title: `Remove “${charge.description}”?`,
+    description: 'The candidate goes back to the unbilled placements.',
+    confirmLabel: 'Remove',
+    danger: true,
+  })
+  if (!confirmed) return
+  removingCandidate.value = placementId
+  try {
+    const updated = await unwrap(billing.DELETE('/invoices/{id}/placements/{placementId}', {
+      params: { path: { id: props.invoice.id, placementId } },
+    }))
+    writeInvoice(updated)
+    void queryCache.invalidateQueries({ key: qk.placements.all as EntryKey })
+    toast.add({ title: 'Candidate removed', color: 'success' })
+  } catch (err) {
+    reportError(err)
+  } finally {
+    removingCandidate.value = null
   }
 }
 
@@ -130,6 +170,20 @@ function rowMenu(charge: InvoiceCharge): DropdownMenuItem[] {
       onSelect: () => { void resetOverride(charge) },
     })
   }
+  if (charge.placement_id) {
+    // A candidate line goes back to the unbilled placements; a manual line
+    // keeps its own Remove with an audit reason.
+    menu.push(
+      { type: 'separator' },
+      {
+        label: 'Remove candidate',
+        icon: 'i-lucide-user-minus',
+        color: 'error',
+        disabled: !canEdit.value,
+        onSelect: () => { void removeCandidate(charge) },
+      },
+    )
+  }
   if (charge.source === 'manual') {
     menu.push(
       { type: 'separator' },
@@ -148,11 +202,14 @@ const columns: TableColumn<InvoiceCharge>[] = [
   {
     accessorKey: 'description',
     header: 'Description',
+    // The card is half the page wide: let long text wrap instead of pushing the amount out.
+    meta: { class: { td: 'whitespace-normal' } },
     cell: ({ row }) => row.original.description || '—',
   },
   {
     id: 'calculation',
     header: 'Calculation',
+    meta: { class: { td: 'whitespace-normal' } },
     cell: ({ row }) => h('span', { class: 'text-sm text-muted' }, row.original.calculation?.text ?? '—'),
   },
   {
@@ -160,7 +217,7 @@ const columns: TableColumn<InvoiceCharge>[] = [
     header: 'Amount',
     cell: ({ row }) => h(
       'span',
-      { class: 'tabular-nums' },
+      { class: 'tabular-nums whitespace-nowrap' },
       row.original.amount === null || row.original.amount === undefined ? '—' : formatMoney(row.original.amount),
     ),
   },
@@ -195,6 +252,7 @@ const columns: TableColumn<InvoiceCharge>[] = [
 watch(() => props.invoice.id, () => {
   chargeOpen.value = false
   editing.value = null
+  addOpen.value = false
   removeOpen.value = false
   removeCharge.value = null
 })
@@ -204,10 +262,27 @@ watch(() => props.invoice.id, () => {
   <UCard title="Lines">
     <UTable :data="charges" :columns="columns" />
 
+    <template #footer>
+      <UButton
+        icon="i-lucide-user-plus"
+        label="Add candidate"
+        color="neutral"
+        variant="outline"
+        size="sm"
+        :disabled="!canEdit"
+        @click="openAdd"
+      />
+    </template>
+
     <ChargeModal
       v-model:open="chargeOpen"
       :invoice-id="invoice.id"
       :charge="editing"
+    />
+
+    <AddCandidatesModal
+      v-model:open="addOpen"
+      :invoice="invoice"
     />
 
     <UModal

@@ -1,14 +1,17 @@
 <script setup lang="ts">
-import { useQueryCache, type EntryKey } from '@pinia/colada'
+import { useQuery, useQueryCache, type EntryKey } from '@pinia/colada'
 import { useEntitySearch, type EntitySearchItem } from '~/composables/useEntitySearch'
 import { ApiError } from '~/utils/apiError'
+import { formatMoney, plural } from '~/utils/format'
 import { qk } from '~/utils/queryKeys'
 
 /**
  * New invoice: pick a client (searched through `GET /clients`, the same lazy
- * approach as the list's filter) and, optionally, the billing date.
- * `POST /invoices` creates a `manual` invoice without lines; it renders with
- * the client's template and shows on its page whatever it still needs.
+ * approach as the list's filter), the candidates to bill (the client's
+ * unbilled placements, through the shared `PlacementPicker`), optionally the
+ * monthly subscription when the client has an active one, and the billing
+ * date. `POST /invoices` creates the invoice with those lines; it renders
+ * with the client's template and shows on its page whatever it still needs.
  */
 const open = defineModel<boolean>('open', { default: false })
 
@@ -39,10 +42,38 @@ onBeforeUnmount(disposeClientSearch)
 const clientId = ref<string>()
 const selectedClient = ref<EntitySearchItem | null>(null)
 const billingDate = ref('')
+const placementIds = ref<string[]>([])
+const includeSubscription = ref(false)
 const errors = ref<Record<string, string>>({})
 const saving = ref(false)
 
-const form = computed(() => ({ client_id: clientId.value, billing_date: billingDate.value }))
+/**
+ * The client's subscriptions, for the optional monthly line. A failure only
+ * leaves the checkbox out: the invoice is still creatable without it.
+ */
+const { data: subscriptions } = useQuery({
+  key: () => [...qk.clients.one(clientId.value ?? ''), 'subscriptions'] as EntryKey,
+  query: () => unwrap(api.GET('/subscriptions', { params: { query: { client_id: clientId.value ?? '', limit: 50 } } })),
+  enabled: () => clientId.value !== undefined && clientId.value !== '',
+})
+
+const activeSubscription = computed(() =>
+  (subscriptions.value?.items ?? []).find(subscription => subscription.status === 'active') ?? null,
+)
+
+/** The lines the invoice starts with: the picked candidates plus the subscription. */
+const lineCount = computed(() => placementIds.value.length + (includeSubscription.value ? 1 : 0))
+
+const submitLabel = computed(() =>
+  lineCount.value > 0 ? `Create invoice (${plural(lineCount.value, 'line')})` : 'Create invoice',
+)
+
+const form = computed(() => ({
+  client_id: clientId.value,
+  billing_date: billingDate.value,
+  placement_ids: placementIds.value,
+  include_subscription: includeSubscription.value,
+}))
 
 /** The options, with the selected client kept in the list when a new search does not include it. */
 const clientOptions = computed<EntitySearchItem[]>(() => {
@@ -66,12 +97,21 @@ function setClient(value: unknown): void {
     : null
 }
 
+/** The candidates and the subscription belong to a client: a change starts them over. */
+watch(clientId, () => {
+  placementIds.value = []
+  includeSubscription.value = false
+  errors.value = {}
+})
+
 /** A fresh form whenever the modal closes (the next open starts clean). */
 function reset(): void {
   clientSearch.value = ''
   clientId.value = undefined
   selectedClient.value = null
   billingDate.value = ''
+  placementIds.value = []
+  includeSubscription.value = false
   errors.value = {}
   clientItems.value = []
 }
@@ -95,11 +135,14 @@ async function submit(): Promise<void> {
       body: {
         client_id: client,
         ...(billingDate.value ? { billing_date: billingDate.value } : {}),
+        ...(placementIds.value.length > 0 ? { placement_ids: placementIds.value } : {}),
+        ...(includeSubscription.value ? { include_subscription: true } : {}),
       },
     }))
     toast.add({ title: 'Invoice created', color: 'success' })
     void queryCache.invalidateQueries({ key: qk.invoices.all as EntryKey })
     void queryCache.invalidateQueries({ key: qk.dashboard as EntryKey })
+    void queryCache.invalidateQueries({ key: qk.placements.all as EntryKey })
     open.value = false
     await navigateTo('/invoices/' + created.id)
   } catch (err) {
@@ -109,7 +152,7 @@ async function submit(): Promise<void> {
         return
       }
       if (err.status === 400 || err.status === 422) {
-        const known = new Set(['client_id', 'billing_date'])
+        const known = new Set(['client_id', 'billing_date', 'placement_ids', 'include_subscription'])
         const fieldErrors: Record<string, string> = {}
         let leftover = ''
         for (const [field, message] of Object.entries(err.ui.fields)) {
@@ -134,7 +177,7 @@ async function submit(): Promise<void> {
   <UModal
     v-model:open="open"
     title="New invoice"
-    description="Creates an invoice without lines for a client. It uses the client's template; anything it still needs shows up on the invoice page."
+    description="Creates an invoice for a client: pick the client, then the candidates to bill. It uses the client's template; anything it still needs shows up on the invoice page."
     :ui="{ footer: 'justify-end' }"
   >
     <template #body>
@@ -158,12 +201,37 @@ async function submit(): Promise<void> {
           </p>
         </UFormField>
 
+        <UFormField
+          v-if="clientId"
+          label="Candidates"
+          name="placement_ids"
+          help="The client's unbilled placements; a candidate without a RAL stays fillable on the invoice."
+          :error="errors.placement_ids"
+        >
+          <PlacementPicker
+            v-model="placementIds"
+            :client-id="clientId ?? null"
+          />
+        </UFormField>
+
+        <UFormField
+          v-if="clientId && (activeSubscription || errors.include_subscription)"
+          name="include_subscription"
+          :error="errors.include_subscription"
+        >
+          <UCheckbox
+            v-if="activeSubscription"
+            v-model="includeSubscription"
+            :label="`Include the monthly subscription (${formatMoney(activeSubscription?.amount)})`"
+          />
+        </UFormField>
+
         <UFormField label="Billing date" name="billing_date" :error="errors.billing_date">
           <UInput v-model="billingDate" type="date" :disabled="saving" class="w-full" />
         </UFormField>
 
         <button type="submit" class="sr-only" tabindex="-1" aria-hidden="true">
-          Create invoice
+          {{ submitLabel }}
         </button>
       </UForm>
     </template>
@@ -177,7 +245,7 @@ async function submit(): Promise<void> {
         @click="open = false"
       />
       <UButton
-        label="Create invoice"
+        :label="submitLabel"
         :loading="saving"
         :disabled="saving || !clientId"
         @click="submit"
