@@ -53,6 +53,7 @@ tags:
   - name: invoices
   - name: clients
   - name: placements
+  - name: reports
   - name: import-review
   - name: events
 
@@ -776,6 +777,44 @@ paths:
                   total: { type: integer }
         "400": { $ref: "./openapi.yaml#/components/responses/Error" }
 
+  # -------------------------------------------------------------- reports
+  /reports/subscriptions-due:
+    get:
+      operationId: listSubscriptionsDue
+      tags: [reports]
+      summary: Active subscriptions with no invoice charge for the period
+      description: Active subscriptions that have no invoice charge for that period.
+      parameters:
+        - name: period_start
+          in: query
+          description: "First day of the billing period (default: the first day of the current month)."
+          schema: { $ref: "./openapi.yaml#/components/schemas/Date" }
+        - $ref: "./openapi.yaml#/components/parameters/Limit"
+        - $ref: "./openapi.yaml#/components/parameters/Offset"
+      responses:
+        "200":
+          description: A page of subscriptions due in the period
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SubscriptionDueList" }
+        "400": { $ref: "./openapi.yaml#/components/responses/Error" }
+  /reports/chase-list:
+    get:
+      operationId: listChaseList
+      tags: [reports]
+      summary: Blocked invoices grouped by the account manager of their placements
+      description: Blocked invoices grouped by the account manager of their placements.
+      parameters:
+        - $ref: "./openapi.yaml#/components/parameters/Limit"
+        - $ref: "./openapi.yaml#/components/parameters/Offset"
+      responses:
+        "200":
+          description: A page of blocked invoices with their missing items
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ChaseList" }
+        "400": { $ref: "./openapi.yaml#/components/responses/Error" }
+
   # ------------------------------------------------- import review (diff)
   /imports/{id}/conflicts:
     x-modifies: "openapi.yaml GET /imports/{id}/conflicts (adds ?client_id= and an `owner` on each conflict). PUT unchanged."
@@ -1310,6 +1349,43 @@ components:
             client_name: { type: string }
             candidate_name: { type: string, description: "first_name last_name" }
             account_manager_name: { type: string }
+    SubscriptionDue:
+      type: object
+      required: [subscription_id, client_id, client_name, amount, renewal_day, period_start]
+      properties:
+        subscription_id: { type: string, format: uuid }
+        client_id: { type: string, format: uuid }
+        client_name: { type: string }
+        amount: { $ref: "./openapi.yaml#/components/schemas/Money" }
+        renewal_day: { type: integer }
+        period_start: { $ref: "./openapi.yaml#/components/schemas/Date" }
+    SubscriptionDueList:
+      type: object
+      required: [items, total]
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/SubscriptionDue" } }
+        total: { type: integer }
+    ChaseItem:
+      type: object
+      required: [account_manager_id, account_manager_name, invoice_id, client_id, client_name, missing]
+      properties:
+        account_manager_id: { type: [string, "null"], format: uuid }
+        account_manager_name:
+          type: string
+          description: "The account manager's name, or \"No account manager\" when null."
+        invoice_id: { type: string, format: uuid }
+        client_id: { type: string, format: uuid }
+        client_name: { type: string }
+        missing:
+          type: array
+          description: "The labels of the invoice's missing items."
+          items: { type: string }
+    ChaseList:
+      type: object
+      required: [items, total]
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/ChaseItem" } }
+        total: { type: integer }
     ConflictOwner:
       description: What a conflict is about, in names (from the matches, so it also works for entities the import will create).
       type: object

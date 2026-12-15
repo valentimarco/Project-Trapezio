@@ -3,7 +3,7 @@
  * The one toolbar every list page uses (under `PageHeader`): tabs or other
  * left-hand controls in the `left` slot, filters and search in the default
  * slot, always pushed to the right edge. Keeps invoices, imports, clients,
- * candidates and templates visually identical.
+ * candidates, templates and the Data page visually identical.
  */
 </script>
 

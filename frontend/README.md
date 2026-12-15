@@ -5,12 +5,13 @@ ships the app shell (Nitro `bun` preset, port 3000).
 
 ## Running it
 
-Two compose services, **never both at once** (same port):
+The repo's `compose.yaml` is the dev stack: `docker compose up -d --build frontend`
+runs the Nuxt dev server (`Dockerfile.dev`) with hot reload on
+http://localhost:3000, straight from the mounted source tree. Dependencies live
+in the `frontend_node_modules` volume.
 
-- **Prod-style**: `docker compose up -d frontend` — builds the image and
-  serves `.output` on http://localhost:3000.
-- **Dev**: `docker compose --profile dev up frontend-dev` — Bun dev server
-  with hot reload on http://localhost:3000, straight from the source tree.
+`frontend/Dockerfile` is the production image (`bun run build`, serves
+`.output`); the compose file does not use it.
 
 ## Commands
 

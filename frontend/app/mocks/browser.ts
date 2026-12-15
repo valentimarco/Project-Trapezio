@@ -5,6 +5,7 @@ import { createBillingRunsHandlers, resumeBillingRun } from './handlers/billingR
 import { createDashboardHandlers } from './handlers/dashboard'
 import { createInvoiceHandlers } from './handlers/invoices'
 import { createPassthroughHandlers } from './handlers/passthrough'
+import { createReportHandlers } from './handlers/reports'
 import { createRulesHandlers } from './handlers/rules'
 import { createSettingsHandlers } from './handlers/settings'
 import { createTemplatesHandlers } from './handlers/templates'
@@ -43,6 +44,7 @@ export function buildHandlers(deps: MockDeps, pageOrigin: string, apiOrigin: str
     ...createTemplatesHandlers(deps),
     ...createBillingRunsHandlers(deps),
     ...createInvoiceHandlers(deps),
+    ...createReportHandlers(deps),
     ...createPassthroughHandlers(deps),
   ]
 }

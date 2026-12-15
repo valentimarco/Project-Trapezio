@@ -8,6 +8,8 @@ import type { Dashboard } from '~/types'
  * to work through, never a money value), Clients = clients without rules.
  * A badge only appears when there is something to do, so a dashboard that
  * is still loading (or failing until the billing API exists) shows none.
+ * Data carries no badge: it is a set of read-only reports and the
+ * relationship explorer.
  */
 export function navItems(d: Dashboard | undefined): NavigationMenuItem[] {
   const invoicesToReview = d ? d.invoices.blocked + d.invoices.ready_for_review + d.invoices.send_failed : 0
@@ -30,6 +32,11 @@ export function navItems(d: Dashboard | undefined): NavigationMenuItem[] {
       icon: 'i-lucide-receipt',
       to: '/invoices',
       badge: badge(invoicesToReview),
+    },
+    {
+      label: 'Data',
+      icon: 'i-lucide-database',
+      to: '/data',
     },
     {
       label: 'Clients',

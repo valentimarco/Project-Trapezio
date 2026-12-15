@@ -573,6 +573,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/reports/subscriptions-due": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Active subscriptions with no invoice charge for the period */
+        get: operations["listSubscriptionsDue"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/reports/chase-list": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Blocked invoices grouped by the account manager of their placements */
+        get: operations["listChaseList"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/imports/{id}/conflicts": {
         parameters: {
             query?: never;
@@ -1077,6 +1111,37 @@ export interface components {
             /** @description first_name last_name */
             candidate_name: string;
             account_manager_name: string;
+        };
+        SubscriptionDue: {
+            /** Format: uuid */
+            subscription_id: string;
+            /** Format: uuid */
+            client_id: string;
+            client_name: string;
+            amount: components["schemas"]["Money"];
+            renewal_day: number;
+            period_start: components["schemas"]["Date"];
+        };
+        SubscriptionDueList: {
+            items: components["schemas"]["SubscriptionDue"][];
+            total: number;
+        };
+        ChaseItem: {
+            /** Format: uuid */
+            account_manager_id: string | null;
+            /** @description The account manager's name, or "No account manager" when null. */
+            account_manager_name: string;
+            /** Format: uuid */
+            invoice_id: string;
+            /** Format: uuid */
+            client_id: string;
+            client_name: string;
+            /** @description The labels of the invoice's missing items. */
+            missing: string[];
+        };
+        ChaseList: {
+            items: components["schemas"]["ChaseItem"][];
+            total: number;
         };
         /** @description What a conflict is about, in names (from the matches, so it also works for entities the import will create). */
         ConflictOwner: {
@@ -2270,6 +2335,56 @@ export interface operations {
                         items: components["schemas"]["PlacementWithNames"][];
                         total: number;
                     };
+                };
+            };
+            400: components["responses"]["Error"];
+        };
+    };
+    listSubscriptionsDue: {
+        parameters: {
+            query?: {
+                /** @description First day of the billing period (default: the first day of the current month). */
+                period_start?: components["schemas"]["Date"];
+                limit?: components["parameters"]["Limit"];
+                offset?: components["parameters"]["Offset"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description A page of subscriptions due in the period */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SubscriptionDueList"];
+                };
+            };
+            400: components["responses"]["Error"];
+        };
+    };
+    listChaseList: {
+        parameters: {
+            query?: {
+                limit?: components["parameters"]["Limit"];
+                offset?: components["parameters"]["Offset"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description A page of blocked invoices with their missing items */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChaseList"];
                 };
             };
             400: components["responses"]["Error"];

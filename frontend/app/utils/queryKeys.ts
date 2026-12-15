@@ -52,6 +52,27 @@ export const qk = {
     /** `GET/PATCH /invoices/{id}` — the editor. */
     one: (id: string) => ['invoices', id],
   },
+  /** `GET /reports/...` — the read-only reports, under one prefix. */
+  reports: {
+    /** Invalidate to refresh every report. */
+    all: ['reports'],
+    /** `GET /reports/subscriptions-due`. */
+    subscriptionsDue: ['reports', 'subscriptions-due'],
+    /** `GET /reports/chase-list`. */
+    chase: ['reports', 'chase-list'],
+  },
+  /**
+   * The relationship explorer's lookups, all under `['relationships']`:
+   * each mode and selection has its own prefix so switching reloads.
+   */
+  relationships: {
+    /** Invalidate to reload the explorer's selection. */
+    all: ['relationships'],
+    /** The client mode lookups (`['relationships', 'client', id, …]`). */
+    client: (id: string) => ['relationships', 'client', id],
+    /** The candidate mode lookups (`['relationships', 'candidate', id, …]`). */
+    candidate: (id: string) => ['relationships', 'candidate', id],
+  },
   /** `GET /billing-runs`. */
   runs: { all: ['billing-runs'] },
   templates: {
