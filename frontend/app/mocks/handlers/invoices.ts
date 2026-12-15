@@ -2,11 +2,12 @@ import { HttpResponse, http } from 'msw'
 import type { HttpHandler } from 'msw'
 import { mockEmit, notificationEvent, changedEvent } from '../bridge'
 import { advance, saveDb } from '../db'
-import type { MockDeps } from '../db'
+import type { MockDb, MockDeps } from '../db'
 import { currentEpoch } from '../epoch'
 import { fixtureInvoicePdf } from '../fixtures/invoicePdf'
 import { CH_D3, INV_D } from '../fixtures/invoices'
-import type { Invoice, InvoiceCharge } from '~/types'
+import { applyFill, buildManualInvoice, computeMissing, renderManualPreview, statusFor } from '../manualInvoice'
+import type { Invoice, InvoiceCharge, InvoiceTemplate } from '~/types'
 import { corsHeaders, errorJson, intParam, preflight } from './passthrough'
 
 /**
@@ -16,6 +17,10 @@ import { corsHeaders, errorJson, intParam, preflight } from './passthrough'
  * was submitted where the contract stores it (fields, notes, PO,
  * current_value, the paid flag), and emits the contract's events.
  *
+ * The exception is an invoice built by `POST /invoices` (`created`): its
+ * missing items, status and preview are derived from the client's template
+ * and the submitted values (see `manualInvoice.ts`).
+ *
  * The charges surface is deliberately scripted: only Delta's `POST` has
  * a next state (`afterChargeAdd`); every other charge mutation answers
  * `409 mock_not_scripted` instead of pretending to recalculate.
@@ -23,6 +28,20 @@ import { corsHeaders, errorJson, intParam, preflight } from './passthrough'
 
 function nowIso(): string {
   return new Date().toISOString()
+}
+
+/** The template an invoice renders with: its own, else the default one, else the first. */
+function resolveTemplate(db: MockDb, templateId: string | null): InvoiceTemplate | undefined {
+  return (templateId ? db.templates[templateId] : undefined)
+    ?? Object.values(db.templates).find(template => template.is_default)
+    ?? Object.values(db.templates)[0]
+}
+
+/** `YYYY-MM-DD` + days, plain UTC date math (the mock's contract dates are strings). */
+function addDays(isoDate: string, days: number): string {
+  const date = new Date(`${isoDate}T00:00:00Z`)
+  date.setUTCDate(date.getUTCDate() + days)
+  return date.toISOString().slice(0, 10)
 }
 
 /** The invoice's list shape: no `charges` on items (single-invoice responses carry them). */
@@ -84,6 +103,38 @@ export function createInvoiceHandlers(deps: MockDeps): HttpHandler[] {
     const scenario = db.scenarios[id]
     if (!scenario) return // deleted while queued
     if (scenario.current.delivery.status !== 'queued') return // something already resolved this delivery
+    if (scenario.created) {
+      // A manual invoice: the delivery succeeds and the job assigns its own M- number.
+      const now = nowIso()
+      const issuedCount = Object.values(db.scenarios).filter(s => s.created && s.current.number !== null).length
+      const issued: Invoice = {
+        ...scenario.current,
+        status: 'issued',
+        number: `M-${String(issuedCount + 1).padStart(4, '0')}`,
+        issued_at: now,
+        due_date: addDays(now.slice(0, 10), 30),
+        delivery: {
+          ...scenario.current.delivery,
+          status: 'sent',
+          sent_at: now,
+          error: null,
+        },
+        updated_at: now,
+      }
+      scenario.current = issued
+      const template = resolveTemplate(db, issued.template_id)
+      if (template) scenario.previewHtml = renderManualPreview({ invoice: issued, template, agencyName: db.settings.agency_name ?? 'Agency' })
+      saveDb(db)
+      mockEmit(notificationEvent('invoice_sent', `Invoice ${issued.number} sent to ${issued.delivery.to}`, {
+        invoice_id: id,
+        client_id: issued.client_id,
+        client_name: issued.client_name,
+        number: issued.number,
+        error: null,
+      }))
+      emitInvoiceChanged(id)
+      return
+    }
     const failed = scenario.sendOutcome === 'fail'
     const after = advance(db, id, failed ? 'afterSendFailed' : 'afterSend')
     if (!after) return
@@ -121,6 +172,56 @@ export function createInvoiceHandlers(deps: MockDeps): HttpHandler[] {
       const limit = intParam(url, 'limit', 50)
       const offset = intParam(url, 'offset', 0)
       return HttpResponse.json({ items: items.slice(offset, offset + limit).map(listShape), total: items.length }, { headers: corsHeaders(request) })
+    }),
+
+    // --------------------------------------------------------- create by hand
+    // A `manual` invoice for a client: no lines, the client's template, and
+    // the missing items/status/preview derived from it (the one computed case).
+    http.post('*/invoices', async ({ request }) => {
+      const db = deps.db()
+      const input = await request.json() as { client_id?: unknown; billing_date?: unknown }
+      const errors: { field: string, rule: string, message: string }[] = []
+      if (typeof input?.client_id !== 'string' || input.client_id === '') {
+        errors.push({ field: 'client_id', rule: 'required', message: 'A client is required' })
+      }
+      if (input?.billing_date !== undefined && input.billing_date !== null
+        && (typeof input.billing_date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(input.billing_date))) {
+        errors.push({ field: 'billing_date', rule: 'format', message: 'billing_date must be a YYYY-MM-DD date' })
+      }
+      if (errors.length > 0) return errorJson(request, 422, 'validation_failed', 'Invalid invoice', errors)
+
+      const clientId = input.client_id as string
+      const billingDate = typeof input.billing_date === 'string' ? input.billing_date : null
+
+      // A fixture client is in the db; a real one is looked up through the real API.
+      let clientName: string | undefined = db.clients[clientId]?.name
+      if (!clientName) {
+        let res: Response
+        try {
+          res = await deps.realFetch(new Request(new URL('/clients/' + clientId, request.url)))
+        } catch {
+          return errorJson(request, 404, 'not_found', 'Client not found')
+        }
+        if (!res.ok) return errorJson(request, 404, 'not_found', 'Client not found')
+        const body = await res.json() as { name?: unknown }
+        clientName = typeof body.name === 'string' ? body.name : undefined
+      }
+      if (!clientName) return errorJson(request, 404, 'not_found', 'Client not found')
+
+      const rules = db.rules[clientId]
+      const configured = rules?.configured ?? false
+      const template = resolveTemplate(db, rules?.template_id ?? null)
+      if (!template) return errorJson(request, 422, 'validation_failed', 'No invoice template is available')
+
+      const invoice = buildManualInvoice({ clientId, clientName, billingDate, templateId: template.id, configured })
+      const missing = computeMissing(invoice, template, configured)
+      invoice.missing = missing
+      invoice.status = statusFor(missing)
+      const previewHtml = renderManualPreview({ invoice, template, agencyName: db.settings.agency_name ?? 'Agency' })
+      db.scenarios[invoice.id] = { current: invoice, next: {}, created: true, previewHtml }
+      saveDb(db)
+      emitInvoiceChanged(invoice.id)
+      return HttpResponse.json(invoice, { status: 201, headers: corsHeaders(request) })
     }),
 
     // ------------------------------------------------------------- the item
@@ -195,6 +296,20 @@ export function createInvoiceHandlers(deps: MockDeps): HttpHandler[] {
           return errorJson(request, 422, 'validation_failed', 'Not fillable here', [{ field: v.key, rule: 'not_fillable', message: 'This item is fixed on the client, not on the invoice' }])
         }
         items.push(item)
+      }
+
+      // A hand-built invoice has no scripted snapshot: the values are merged
+      // and what it still needs is recomputed from its template.
+      if (scenario.created) {
+        const template = resolveTemplate(db, current.template_id)
+        if (!template) return errorJson(request, 422, 'validation_failed', 'No invoice template is available')
+        const configured = db.rules[current.client_id]?.configured ?? false
+        const filled = applyFill(current, template, configured, values.map(v => ({ key: v.key as string, value: v.value as string })))
+        scenario.current = filled
+        scenario.previewHtml = renderManualPreview({ invoice: filled, template, agencyName: db.settings.agency_name ?? 'Agency' })
+        saveDb(db)
+        emitInvoiceChanged(id)
+        return HttpResponse.json(filled, { headers: corsHeaders(request) })
       }
 
       // Complete when the submitted keys cover every fillable item.
@@ -278,6 +393,22 @@ export function createInvoiceHandlers(deps: MockDeps): HttpHandler[] {
       }
       if (current.delivery.status === 'queued') {
         return errorJson(request, 409, 'send_in_progress', 'A delivery is already queued')
+      }
+      if (scenario.created) {
+        // A manual invoice: queue the delivery; the timer below issues it with
+        // its own M- number (no pre-written snapshot, no send outcome).
+        const queued: Invoice = {
+          ...current,
+          delivery: { status: 'queued', to: db.settings.agency_email, cc: [], attempted_at: nowIso(), sent_at: null, error: null },
+          updated_at: nowIso(),
+        }
+        scenario.current = queued
+        saveDb(db)
+        const token = ++sendTokenSeq
+        sendTokens.set(id, token)
+        const epoch = currentEpoch()
+        setTimeout(() => finishSend(id, token, epoch), 1500)
+        return HttpResponse.json(queued, { status: 202, headers: corsHeaders(request) })
       }
       const next = advance(db, id, 'afterSendQueued')
       if (!next) return errorJson(request, 422, 'validation_failed', 'This send has no scripted next state')

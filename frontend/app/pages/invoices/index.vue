@@ -15,10 +15,10 @@ import { useListRouteSync } from '~/composables/useListRouteSync'
 import { qk } from '~/utils/queryKeys'
 
 /**
- * Invoices (wireframe *Invoices · list*): the billing run's output, filtered
- * by status tabs, client, search, "Has missing" and "Send failed". The route
- * is the state for every filter and the page, so a reload keeps the view.
- * Invoices are produced by the backend's calculation: there is no "New" button.
+ * Invoices (wireframe *Invoices · list*): the billing run's output plus the
+ * invoices created by hand, filtered by status tabs, client, search, "Has
+ * missing" and "Send failed". The route is the state for every filter and the
+ * page, so a reload keeps the view.
  *
  * Nothing billing-related is computed here: the tabs only choose the
  * backend's own query parameters and the badges are the dashboard's numbers.
@@ -30,6 +30,9 @@ const route = useRoute()
 const router = useRouter()
 const { billing, unwrap } = useApi()
 const queryCache = useQueryCache()
+
+// The "New invoice" modal: a client plus an optional billing date.
+const newOpen = ref(false)
 
 function queryString(value: unknown): string {
   return typeof value === 'string' ? value : ''
@@ -192,7 +195,11 @@ const failedFilter = computed({
 <template>
   <UDashboardPanel id="invoices">
     <template #header>
-      <PageHeader title="Invoices" />
+      <PageHeader title="Invoices">
+        <template #actions>
+          <UButton icon="i-lucide-plus" label="New invoice" @click="newOpen = true" />
+        </template>
+      </PageHeader>
       <ListToolbar>
         <template #left>
           <UTabs v-model="activeTab" :items="tabs" :content="false" />
@@ -255,6 +262,7 @@ const failedFilter = computed({
         >
           <template #actions>
             <CalculateNowButton />
+            <UButton icon="i-lucide-plus" label="New invoice" @click="newOpen = true" />
           </template>
         </UEmpty>
         <UEmpty
@@ -284,6 +292,8 @@ const failedFilter = computed({
         v-if="error || isLoading || items.length > 0 || hasAnyInvoices"
         variant="bubble"
       />
+
+      <NewInvoiceModal v-model:open="newOpen" />
     </template>
   </UDashboardPanel>
 </template>

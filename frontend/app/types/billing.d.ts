@@ -228,7 +228,8 @@ export interface paths {
         /** List invoices (without their charges) */
         get: operations["listInvoices"];
         put?: never;
-        post?: never;
+        /** Create an invoice by hand */
+        post: operations["createInvoice"];
         delete?: never;
         options?: never;
         head?: never;
@@ -984,6 +985,12 @@ export interface components {
             items: components["schemas"]["Invoice"][];
             total: number;
         };
+        InvoiceCreateInput: {
+            /** Format: uuid */
+            client_id: string;
+            /** Format: date */
+            billing_date?: components["schemas"]["Date"] | null;
+        };
         Client: {
             /** Format: uuid */
             id: string;
@@ -1692,6 +1699,33 @@ export interface operations {
                 };
             };
             400: components["responses"]["Error"];
+        };
+    };
+    createInvoice: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["InvoiceCreateInput"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Invoice"];
+                };
+            };
+            400: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            422: components["responses"]["Error"];
         };
     };
     getInvoice: {

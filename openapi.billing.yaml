@@ -369,6 +369,32 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/InvoiceList" }
         "400": { $ref: "./openapi.yaml#/components/responses/Error" }
+    post:
+      operationId: createInvoice
+      tags: [invoices]
+      summary: Create an invoice by hand
+      description: |
+        Creates a `manual` invoice without lines for the client. It renders
+        with the client's template (the client rule set's `template_id`,
+        else the default template). `missing` is computed as for any
+        invoice: a `client:<id>:rules` `client_setup` item when the client
+        has no saved rules, plus one `fields.<key>` `invoice_field` item for
+        every required template field. Status is `blocked` when anything is
+        missing, else `ready_for_review`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/InvoiceCreateInput" }
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Invoice" }
+        "400": { $ref: "./openapi.yaml#/components/responses/Error" }
+        "404": { $ref: "./openapi.yaml#/components/responses/Error" }
+        "422": { $ref: "./openapi.yaml#/components/responses/Error" }
   /invoices/{id}:
     x-modifies: "openapi.yaml /invoices/{id} (new Invoice shape; adds DELETE)"
     parameters: [{ $ref: "./openapi.yaml#/components/parameters/Id" }]
@@ -1167,6 +1193,13 @@ components:
       properties:
         items: { type: array, items: { $ref: "#/components/schemas/Invoice" } }
         total: { type: integer }
+    InvoiceCreateInput:
+      type: object
+      required: [client_id]
+      additionalProperties: false
+      properties:
+        client_id: { type: string, format: uuid }
+        billing_date: { oneOf: [{ $ref: "./openapi.yaml#/components/schemas/Date" }, { type: "null" }] }
 
     # -------------------------------------------------------------- clients
     Client:

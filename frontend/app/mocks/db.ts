@@ -22,6 +22,11 @@ export interface Scenario {
    * template, written by hand like every other fixture value.
    */
   previewHtml?: string
+  /**
+   * Built by `POST /invoices`; the generic fill and send handlers compute
+   * its next state instead of replaying snapshots.
+   */
+  created?: boolean
 }
 
 /**
