@@ -175,7 +175,7 @@ const columns: TableColumn<Candidate>[] = [
     <template #header>
       <PageHeader title="Candidates" :count="total" />
       <ListToolbar>
-        <UInput v-model="q" icon="i-lucide-search" placeholder="Search name…" class="w-60" />
+        <ListSearch v-model="q" placeholder="Search name…" />
       </ListToolbar>
     </template>
 

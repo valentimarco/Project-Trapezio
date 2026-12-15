@@ -202,7 +202,7 @@ const columns: TableColumn<Client>[] = [
       <PageHeader title="Clients" :count="total" />
       <ListToolbar>
         <USwitch v-model="rulesMissing" label="Rules missing" />
-        <UInput v-model="q" icon="i-lucide-search" placeholder="Search name…" class="w-60" />
+        <ListSearch v-model="q" placeholder="Search name…" />
       </ListToolbar>
     </template>
 

@@ -212,14 +212,9 @@ const failedFilter = computed({
               @update:model-value="setClientFilter"
               @update:open="onClientsOpen"
             />
-            <UInput
-              v-model="q"
-              icon="i-lucide-search"
-              placeholder="Search client or number…"
-              class="w-60"
-            />
             <USwitch v-model="missingFilter" label="Has missing" />
             <USwitch v-model="failedFilter" label="Send failed" />
+            <ListSearch v-model="q" placeholder="Search client or number…" />
         <template #below>
           <p v-if="clientFilterError" class="w-full text-error text-xs">{{ clientFilterError }}</p>
         </template>
