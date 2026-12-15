@@ -11,7 +11,8 @@ import { useInvoiceActionError, useInvoiceWrite } from '~/composables/useInvoice
  * The invoice's lines: each charge's description, the backend's own
  * calculation text, its amount (formatted, never derived), an "overridden"
  * badge and a row menu (Edit / Reset override / Remove for manual lines).
- * Add line and every menu action are disabled unless `editLines` is allowed.
+ * Every menu action is disabled unless `editLines` is allowed. There is no
+ * "Add line" yet: manual lines are not offered in this version.
  */
 const props = defineProps<{
   invoice: Invoice
@@ -31,12 +32,6 @@ const canEdit = computed(() => invoiceActions(props.invoice).editLines)
 
 const chargeOpen = ref(false)
 const editing = ref<InvoiceCharge | null>(null)
-
-function openAdd(): void {
-  if (!canEdit.value) return
-  editing.value = null
-  chargeOpen.value = true
-}
 
 function openEdit(charge: InvoiceCharge): void {
   if (!canEdit.value) return
@@ -208,15 +203,6 @@ watch(() => props.invoice.id, () => {
 <template>
   <UCard title="Lines">
     <UTable :data="charges" :columns="columns" />
-
-    <div class="mt-3 flex justify-end">
-      <UButton
-        label="Add line"
-        icon="i-lucide-plus"
-        :disabled="!canEdit"
-        @click="openAdd"
-      />
-    </div>
 
     <ChargeModal
       v-model:open="chargeOpen"

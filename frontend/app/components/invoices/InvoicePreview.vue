@@ -38,17 +38,20 @@ function retry(): void {
     :ui="{ body: 'flex flex-1 min-h-0 flex-col overflow-y-auto' }"
   >
     <template #header>
-      <div class="flex items-center justify-between gap-2">
+      <div class="flex flex-wrap items-center justify-between gap-2">
         <span class="font-semibold text-highlighted">Preview</span>
-        <UButton
-          color="neutral"
-          variant="outline"
-          size="sm"
-          icon="i-lucide-download"
-          label="Download PDF"
-          :loading="downloading"
-          @click="download()"
-        />
+        <div class="flex flex-wrap items-center gap-2">
+          <UButton
+            color="neutral"
+            variant="outline"
+            icon="i-lucide-download"
+            label="Download PDF"
+            :loading="downloading"
+            @click="download()"
+          />
+          <!-- Send and the paid actions: what you do once the preview looks right. -->
+          <slot name="actions" />
+        </div>
       </div>
     </template>
 

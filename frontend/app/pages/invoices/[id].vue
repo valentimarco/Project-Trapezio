@@ -267,75 +267,24 @@ function retry(): void {
     <template #header>
       <PageHeader>
         <template #title>
-          <UBreadcrumb :items="breadcrumb" />
+          <div class="flex items-center gap-3">
+            <UBreadcrumb :items="breadcrumb" />
+            <template v-if="invoice">
+              <UBadge :color="statusColor('invoice', invoice.status)" variant="subtle" :label="statusLabel" />
+              <UBadge v-if="invoice.overdue" color="error" variant="subtle" label="overdue" />
+            </template>
+          </div>
         </template>
 
-        <template v-if="invoice && actions">
-          <UBadge :color="statusColor('invoice', invoice.status)" variant="subtle" :label="statusLabel" />
-          <UBadge v-if="invoice.overdue" color="error" variant="subtle" label="overdue" />
-
-          <div class="ms-auto flex flex-wrap items-center gap-2">
-            <UTooltip v-if="sendTooltip && needsSettingsEmail">
-              <UButton
-                color="primary"
-                :label="sendLabel"
-                :loading="sendBusy"
-                disabled
-              />
-              <template #content>
-                <span>Set the agency email in Settings first</span>
-                <ULink to="/settings" class="underline">
-                  Settings
-                </ULink>
-              </template>
-            </UTooltip>
-            <UTooltip v-else-if="sendTooltip" :text="sendTooltip">
-              <UButton
-                color="primary"
-                :label="sendLabel"
-                :loading="sendBusy"
-                disabled
-              />
-            </UTooltip>
+        <template v-if="invoice && actions" #actions>
+          <UDropdownMenu :items="menuItems" :content="{ align: 'end' }">
             <UButton
-              v-else
-              color="primary"
-              :label="sendLabel"
-              :loading="sendBusy"
-              :disabled="sendBusy"
-              @click="send"
-            />
-            <span v-if="sendPollExpired" class="text-xs text-muted">
-              Still sending… reload to check
-            </span>
-
-            <UButton
-              v-if="actions.markPaid"
               color="neutral"
-              variant="outline"
-              label="Mark paid"
-              @click="markPaidOpen = true"
+              variant="ghost"
+              icon="i-lucide-ellipsis-vertical"
+              aria-label="Invoice actions"
             />
-
-            <UButton
-              v-if="actions.markUnpaid"
-              color="neutral"
-              variant="outline"
-              label="Mark unpaid"
-              :loading="markingUnpaid"
-              :disabled="markingUnpaid"
-              @click="markUnpaid"
-            />
-
-            <UDropdownMenu :items="menuItems" :content="{ align: 'end' }">
-              <UButton
-                color="neutral"
-                variant="ghost"
-                icon="i-lucide-ellipsis-vertical"
-                aria-label="Invoice actions"
-              />
-            </UDropdownMenu>
-          </div>
+          </UDropdownMenu>
         </template>
       </PageHeader>
     </template>
@@ -469,7 +418,64 @@ function retry(): void {
 
           <!-- Sticky inside the dashboard panel's scrolling body, below the navbar. -->
           <div class="md:sticky md:top-6 md:h-[calc(100dvh-var(--ui-header-height)-3rem)] md:max-h-[calc(100dvh-var(--ui-header-height)-3rem)]">
-            <InvoicePreview :invoice-id="invoice.id" />
+            <InvoicePreview :invoice-id="invoice.id">
+              <template #actions>
+                <span v-if="sendPollExpired" class="text-xs text-muted">
+                  Still sending… reload to check
+                </span>
+                <UTooltip v-if="sendTooltip && needsSettingsEmail">
+                  <UButton
+                    color="primary"
+                    icon="i-lucide-send"
+                    :label="sendLabel"
+                    :loading="sendBusy"
+                    disabled
+                  />
+                  <template #content>
+                    <span>Set the agency email in Settings first </span>
+                    <ULink to="/settings" class="underline">
+                      Settings
+                    </ULink>
+                  </template>
+                </UTooltip>
+                <UTooltip v-else-if="sendTooltip" :text="sendTooltip">
+                  <UButton
+                    color="primary"
+                    icon="i-lucide-send"
+                    :label="sendLabel"
+                    :loading="sendBusy"
+                    disabled
+                  />
+                </UTooltip>
+                <UButton
+                  v-else
+                  color="primary"
+                  icon="i-lucide-send"
+                  :label="sendLabel"
+                  :loading="sendBusy"
+                  :disabled="sendBusy"
+                  @click="send"
+                />
+
+                <UButton
+                  v-if="actions?.markPaid"
+                  color="neutral"
+                  variant="outline"
+                  icon="i-lucide-badge-check"
+                  label="Mark paid"
+                  @click="markPaidOpen = true"
+                />
+                <UButton
+                  v-if="actions?.markUnpaid"
+                  color="neutral"
+                  variant="outline"
+                  label="Mark unpaid"
+                  :loading="markingUnpaid"
+                  :disabled="markingUnpaid"
+                  @click="markUnpaid"
+                />
+              </template>
+            </InvoicePreview>
           </div>
         </div>
 
