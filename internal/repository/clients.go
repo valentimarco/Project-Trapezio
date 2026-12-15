@@ -23,14 +23,19 @@ type BillingConfig struct {
 	RequiresPO     bool     `json:"requires_po"`
 }
 
-// Client is a row of clients.
+// Client is a row of clients plus its billing decoration. TemplateID is the
+// client rule set's template (nil means the default template); CreatedByImportID
+// is the import whose commit created the client (derived from import_matches).
 type Client struct {
-	ID            uuid.UUID               `db:"id" json:"id"`
-	Name          string                  `db:"name" json:"name"`
-	FeePercentage decimal.Decimal         `db:"fee_percentage" json:"fee_percentage"`
-	BillingConfig db.JSONB[BillingConfig] `db:"billing_config" json:"billing_config"`
-	CreatedAt     time.Time               `db:"created_at" json:"created_at"`
-	UpdatedAt     time.Time               `db:"updated_at" json:"updated_at"`
+	ID                uuid.UUID               `db:"id" json:"id"`
+	Name              string                  `db:"name" json:"name"`
+	FeePercentage     decimal.Decimal         `db:"fee_percentage" json:"fee_percentage"`
+	BillingConfig     db.JSONB[BillingConfig] `db:"billing_config" json:"billing_config"`
+	RulesConfigured   bool                    `db:"rules_configured" json:"rules_configured"`
+	TemplateID        *uuid.UUID              `db:"template_id" json:"template_id"`
+	CreatedByImportID *uuid.UUID              `db:"created_by_import_id" json:"created_by_import_id"`
+	CreatedAt         time.Time               `db:"created_at" json:"created_at"`
+	UpdatedAt         time.Time               `db:"updated_at" json:"updated_at"`
 }
 
 // MarshalJSON renders the fee with exactly 2 decimals and unwraps billing_config.
@@ -67,31 +72,71 @@ func (in *ClientInput) Normalize() {
 	}
 }
 
-// ListFilter filters lists by a name substring.
-type ListFilter struct{ Q string }
+// ListFilter filters lists by a name substring. RulesMissing (clients only)
+// keeps clients without a client_rule_sets row.
+type ListFilter struct {
+	Q            string
+	RulesMissing bool
+}
 
 // Clients is the clients repository.
 type Clients struct{}
 
+const clientFrom = ` FROM clients c LEFT JOIN client_rule_sets rs ON rs.client_id = c.id`
+
+const clientColumns = `SELECT c.id, c.name, c.fee_percentage, c.billing_config, c.created_at, c.updated_at,
+	(rs.client_id IS NOT NULL) AS rules_configured,
+	rs.template_id AS template_id,
+	(SELECT m.import_job_id FROM import_matches m
+		WHERE m.entity = 'client' AND m.decision = 'create' AND m.matched_id = c.id
+		ORDER BY m.created_at, m.id LIMIT 1) AS created_by_import_id` + clientFrom
+
 func (Clients) List(ctx context.Context, b dbx.Builder, f ListFilter, p Page) (List[Client], error) {
-	return list[Client](ctx, b, "clients", "name ILIKE {:q}", "name, id",
-		dbx.Params{"q": likePattern(f.Q)}, p)
+	p = p.Normalize()
+	out := List[Client]{Items: []Client{}}
+	where := "c.name ILIKE {:q}"
+	if f.RulesMissing {
+		where += " AND rs.client_id IS NULL"
+	}
+	params := dbx.Params{"q": likePattern(f.Q)}
+	if err := b.NewQuery("SELECT count(*)" + clientFrom + " WHERE " + where).
+		WithContext(ctx).Bind(params).Row(&out.Total); err != nil {
+		return out, err
+	}
+	bound := dbx.Params{"limit": p.Limit, "offset": p.Offset}
+	for k, v := range params {
+		bound[k] = v
+	}
+	err := b.NewQuery(clientColumns + " WHERE " + where + " ORDER BY c.name, c.id LIMIT {:limit} OFFSET {:offset}").
+		WithContext(ctx).Bind(bound).All(&out.Items)
+	if out.Items == nil {
+		out.Items = []Client{}
+	}
+	return out, err
 }
 
 func (Clients) Get(ctx context.Context, b dbx.Builder, id uuid.UUID) (*Client, error) {
-	return one[Client](ctx, b, "SELECT * FROM clients WHERE id = {:id}", dbx.Params{"id": id})
+	return one[Client](ctx, b, clientColumns+" WHERE c.id = {:id}", dbx.Params{"id": id})
 }
 
-func (Clients) Create(ctx context.Context, b dbx.Builder, in ClientInput) (*Client, error) {
-	return one[Client](ctx, b, `INSERT INTO clients (name, fee_percentage, billing_config)
+func (r Clients) Create(ctx context.Context, b dbx.Builder, in ClientInput) (*Client, error) {
+	created, err := one[Client](ctx, b, `INSERT INTO clients (name, fee_percentage, billing_config)
 		VALUES ({:name}, {:fee}, {:bc}) RETURNING *`, dbx.Params{
 		"name": in.Name, "fee": *in.FeePercentage, "bc": db.JSONB[BillingConfig]{V: in.BillingConfig}})
+	if err != nil {
+		return nil, err
+	}
+	return r.Get(ctx, b, created.ID)
 }
 
-func (Clients) Update(ctx context.Context, b dbx.Builder, id uuid.UUID, in ClientInput) (*Client, error) {
-	return one[Client](ctx, b, `UPDATE clients SET name = {:name}, fee_percentage = {:fee},
+func (r Clients) Update(ctx context.Context, b dbx.Builder, id uuid.UUID, in ClientInput) (*Client, error) {
+	updated, err := one[Client](ctx, b, `UPDATE clients SET name = {:name}, fee_percentage = {:fee},
 		billing_config = {:bc}, updated_at = now() WHERE id = {:id} RETURNING *`, dbx.Params{
 		"id": id, "name": in.Name, "fee": *in.FeePercentage, "bc": db.JSONB[BillingConfig]{V: in.BillingConfig}})
+	if err != nil {
+		return nil, err
+	}
+	return r.Get(ctx, b, updated.ID)
 }
 
 func (Clients) Delete(ctx context.Context, b dbx.Builder, id uuid.UUID) error {

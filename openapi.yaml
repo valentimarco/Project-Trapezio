@@ -105,6 +105,10 @@ paths:
       summary: List clients
       parameters:
         - $ref: "#/components/parameters/Q"
+        - name: rules_missing
+          in: query
+          description: "`true`: only clients whose rules were never configured."
+          schema: { type: boolean }
         - $ref: "#/components/parameters/Limit"
         - $ref: "#/components/parameters/Offset"
       responses:
@@ -1264,12 +1268,15 @@ components:
         requires_po: { type: boolean }
     Client:
       type: object
-      required: [id, name, fee_percentage, billing_config, created_at, updated_at]
+      required: [id, name, fee_percentage, billing_config, rules_configured, template_id, created_by_import_id, created_at, updated_at]
       properties:
         id: { type: string, format: uuid }
         name: { type: string }
         fee_percentage: { $ref: "#/components/schemas/Percent" }
         billing_config: { $ref: "#/components/schemas/BillingConfig" }
+        rules_configured: { type: boolean }
+        template_id: { type: [string, "null"], format: uuid }
+        created_by_import_id: { type: [string, "null"], format: uuid }
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
     ClientInput:
