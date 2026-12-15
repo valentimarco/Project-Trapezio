@@ -39,7 +39,7 @@ Two rules shape everything:
 | Reports (subscriptions due, chase list), dashboard, `changed` events, read-all, `clients_created` | **Done** |
 | Frontend (all pages) | **Done**, running against a **mock** of the billing contract plus the real API for entities and imports |
 | Backend E2E with real `curl` (223 checks) | **Done**; the scripts and the report are kept locally, outside git, in `.opencode/plan/e2e/` and `.opencode/plan/2026-12-15-backend-e2e-report.md` |
-| Frontend switched from the mock to the real billing backend (P8) | **Not done** |
+| Frontend on the real billing backend (P8) | **Mostly done**: the wire names are switched (`main_role`, placement `role`, types regenerated). With `NUXT_PUBLIC_MOCK_BILLING=false` all pages load and the flows tried through the browser work (import, send, calculate now, new invoice, add candidate, manual placement). Still to do: make mock-off the compose default, remove the mock layers, delete the demo buttons |
 | Invoice line editing (override an amount, reset it, manual lines) | **Not built** (the frontend shows the actions, the backend has no endpoints yet) |
 | Email delivery | **Out of scope** (Send = issue: number plus stored PDF, delivery stays `not_sent`) |
 | Daily scheduled billing run | **TODO** (marked `TODO(schedule)` in `internal/pipeline/jobs.go`) |
@@ -303,7 +303,7 @@ There are **two OpenAPI files**:
 
 Because the billing backend arrived after the frontend, the browser runs a **mock** (MSW, `frontend/app/mocks`, switched by `NUXT_PUBLIC_MOCK_BILLING`): it **owns** the new billing paths, **decorates** real clients and placements without logic, and passes everything else (entities, imports, events) through to the real API. Two documented exceptions let the mock compute: invoices created by `POST /invoices` (derived from the template and submitted values) and the RAL arithmetic on them. The mock keeps its state in `localStorage` ("Reset mock data" in the sidebar clears it).
 
-**Switching over (P8)** is one coordinated change: turn the mock off, send `role` with `POST /placements`, rename the wire keys `role` to `main_role` and `candidate.role` to `candidate.main_role`, rebuild the images. Do not rebuild only one side: the old frontend and the new backend disagree on exactly those fields.
+**Switching over (P8).** The wire names are already switched on `main`: `role` became `main_role` on candidates (and `candidate.main_role` as an import target and match attribute), and placements carry their own `role`, sent by the placement form and stored by the backend. The two sides must be deployed together: a frontend from before this change and a backend after it (or the reverse) disagree on exactly those fields. To run the real billing backend, rebuild all images and set `NUXT_PUBLIC_MOCK_BILLING=false`.
 
 ## 10. Running and testing
 
@@ -329,12 +329,14 @@ Because the billing backend arrived after the frontend, the browser runs a **moc
 
 ## 12. Open items
 
-- Switch the frontend to the real backend (section 9) and remove the mock layers resource by resource; delete the demo "Accept all" buttons (`grep -rn 'TODO(demo)' frontend`).
+- Make mock-off the dev default and remove the mock layers resource by resource; delete the demo "Accept all" buttons (`grep -rn 'TODO(demo)' frontend`).
 - Invoice line editing: override an amount (with audit reason), reset it, manual lines.
 - Email delivery (SMTP, delivery job, `invoice_sent` notifications; the enum values already exist).
 - Daily scheduled billing run.
 - Backend sort and filter parameters (tables sort only the loaded page; the candidates "Incomplete" tab filters only the loaded page).
 - Template fields for invoice notes and PO number (stored and editable, but not printable from a template yet).
+- When a candidate is created in the matches review, the Main role is typed by hand even if the file has a mapped role column (the diff gate requires it; the file's value is used at commit): prefill it from the file.
+- The import report lists created entities as `Client 01a2782b` (ids, not names).
 - Update the stale frontend e2e (`frontend/tests/e2e/import-smoke.spec.ts`).
 - The free OpenRouter model is not usable for profiling (truncated JSON); a stronger model or the local Ollama is needed for real plans.
 
