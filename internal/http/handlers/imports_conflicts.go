@@ -210,7 +210,7 @@ var matchAttrKeys = map[string]string{
 	"client.requires_po":     "requires_po",
 	"candidate.birth_date":   "birth_date",
 	"candidate.nationality":  "nationality",
-	"candidate.role":         "role",
+	"candidate.main_role":    "main_role",
 	"account_manager.email":  "email",
 	// Names (the user picks the spelling). A candidate's name is the
 	// first_name/last_name pair, its value the canonical JSON text of

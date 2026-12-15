@@ -16,7 +16,7 @@ var vocab = map[plan.Target][10]string{
 	plan.PlacementFeeAmount:   {"Importo", "Fee", "Compenso", "Ammontare", "Amount", "Totale fee", "Valore", "Da fatturare", "Corrispettivo", "Imponibile"},
 	plan.PlacementFeeInvoiced: {"Fatturato", "Fattura emessa", "Invoiced", "Emessa", "Fatt.", "Billed", "Stato fattura", "Fatturata?", "Già fatturato", "Invoice sent"},
 
-	plan.CandidateRole:        {"Ruolo", "Mansione", "Role", "Posizione", "Profilo", "Job title", "Qualifica", "Figura", "Inquadramento", "Seniority"},
+	plan.CandidateMainRole:    {"Ruolo", "Mansione", "Role", "Posizione", "Profilo", "Job title", "Qualifica", "Figura", "Inquadramento", "Seniority"},
 	plan.CandidateNationality: {"Nazionalità", "Cittadinanza", "Nationality", "Paese", "Nazione", "Country", "Origine", "Provenienza", "Naz.", "Citizenship"},
 	plan.CandidateBirthDate:   {"Data di nascita", "Nato il", "Birth date", "Nascita", "DOB", "Data nascita", "Born", "Anno di nascita", "Nato/a il", "Birthday"},
 	plan.AccountManagerEmail:  {"Email account", "Mail referente", "AM email", "Email commerciale", "E-mail gestore", "Contatto AM", "Sales email", "Email responsabile", "Owner email", "Mail AM"},

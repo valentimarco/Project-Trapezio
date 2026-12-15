@@ -10,7 +10,7 @@ import (
 func TestCatalog_ExactValues(t *testing.T) {
 	want := []string{
 		"client.name", "client.fee_percentage", "client.courtesy_emails", "client.requires_po",
-		"candidate.full_name", "candidate.first_name", "candidate.last_name", "candidate.birth_date", "candidate.nationality", "candidate.role",
+		"candidate.full_name", "candidate.first_name", "candidate.last_name", "candidate.birth_date", "candidate.nationality", "candidate.main_role",
 		"account_manager.name", "account_manager.email",
 		"placement.signed_at", "placement.start_date", "placement.end_date", "placement.ral", "placement.fee_percentage", "placement.fee_amount", "placement.fee_invoiced",
 		"invoice.number", "invoice.issued_at",

@@ -182,8 +182,8 @@ func TestPlacements_RoleDuplicatesAndDifferentRoles(t *testing.T) {
 func TestPlacements_EffectiveRoleFallback(t *testing.T) {
 	e := setup(t)
 	r := e.mkRefs(t, "10")
-	if st, m := e.do(t, "PUT", "/candidates/"+r.candidate, `{"first_name":"Ada","last_name":"Lovelace","role":"Engineer"}`); st != 200 {
-		t.Fatalf("candidate role %d %v", st, m)
+	if st, m := e.do(t, "PUT", "/candidates/"+r.candidate, `{"first_name":"Ada","last_name":"Lovelace","main_role":"Engineer"}`); st != 200 {
+		t.Fatalf("candidate main_role %d %v", st, m)
 	}
 	var id string
 	if err := e.db.SQL.QueryRow(`INSERT INTO placements
@@ -199,6 +199,34 @@ func TestPlacements_EffectiveRoleFallback(t *testing.T) {
 	st, m := e.do(t, "POST", "/placements", r.placementRoleAt("2026-02-10", " engineer ", ""))
 	if st != 409 || errCode(m) != "duplicate" {
 		t.Fatalf("fallback dup %d %v", st, m)
+	}
+}
+
+func TestCandidates_MainRoleRoundTripAndPlacementFallback(t *testing.T) {
+	e := setup(t)
+	st, c := e.do(t, "POST", "/candidates", `{"first_name":"Grace","last_name":"Hopper","main_role":"Rear Admiral"}`)
+	if st != 201 || c["main_role"] != "Rear Admiral" {
+		t.Fatalf("create candidate %d %v", st, c)
+	}
+	if _, old := c["role"]; old {
+		t.Fatalf("candidate response still carries role: %v", c)
+	}
+	id := c["id"].(string)
+	st, g := e.do(t, "GET", "/candidates/"+id, "")
+	if st != 200 || g["main_role"] != "Rear Admiral" {
+		t.Fatalf("get candidate %d %v", st, g)
+	}
+	_, cl := e.do(t, "POST", "/clients", `{"name":"Acme","fee_percentage":"10"}`)
+	_, am := e.do(t, "POST", "/account-managers", `{"name":"Mario"}`)
+	var pid string
+	if err := e.db.SQL.QueryRow(`INSERT INTO placements
+		(client_id, candidate_id, account_manager_id, signed_at, fee_percentage)
+		VALUES ($1,$2,$3,'2026-01-10',10) RETURNING id`, cl["id"], id, am["id"]).Scan(&pid); err != nil {
+		t.Fatal(err)
+	}
+	st, p := e.do(t, "GET", "/placements/"+pid, "")
+	if st != 200 || p["role"] != "Rear Admiral" {
+		t.Fatalf("effective role fallback %d %v", st, p)
 	}
 }
 

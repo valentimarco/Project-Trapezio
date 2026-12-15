@@ -602,7 +602,7 @@ var surnameParticles = map[string]bool{
 }
 
 // splitDisplayName splits a match's "First Last" display name back into the
-// two required candidate attributes (the surname particles attach to the
+// required candidate name attributes (the surname particles attach to the
 // surname, like the parser does).
 func splitDisplayName(display string) (first, last string) {
 	tokens := strings.Fields(display)
@@ -628,20 +628,30 @@ func splitDisplayName(display string) (first, last string) {
 
 // decideAll decides every pending match as create. Only the attributes the
 // resolve prefill left missing are sent: the client's fee percentage (15, the
-// brief's fill value — the fixture's registry sheet prefills the rest) and
-// the candidate's two names (from the display name the resolve stage staged).
+// brief's fill value — the fixture's registry sheet prefills the rest), the
+// candidate's two names (from the display name the resolve stage staged) and
+// a main role (a fixed value; the fixtures' file values override it in diff).
 func (e *e2eEnv) decideAll(id string, exp expEntities) {
 	e.t.Helper()
 	matches := e.listMatches(id)
 	var decisions []map[string]any
 	for _, m := range matches {
+		var a map[string]any
+		_ = json.Unmarshal(m.Attributes, &a)
 		if m.Decision != "pending" {
+			// A resolve-preselected create candidate still needs a main role.
+			if m.Decision == "create" && m.Entity == "candidate" {
+				if v, ok := a["main_role"]; !ok || fmt.Sprintf("%v", v) == "" {
+					decisions = append(decisions, map[string]any{
+						"match_id": m.ID, "decision": "create",
+						"attributes": map[string]any{"main_role": "Engineer"},
+					})
+				}
+			}
 			continue
 		}
 		d := map[string]any{"match_id": m.ID, "decision": "create"}
 		attrs := map[string]any{}
-		var a map[string]any
-		_ = json.Unmarshal(m.Attributes, &a)
 		switch m.Entity {
 		case "client":
 			if v, ok := a["fee_percentage"]; !ok || fmt.Sprintf("%v", v) == "" {
@@ -654,6 +664,9 @@ func (e *e2eEnv) decideAll(id string, exp expEntities) {
 			}
 			if v, ok := a["last_name"]; !ok || fmt.Sprintf("%v", v) == "" {
 				attrs["last_name"] = last
+			}
+			if v, ok := a["main_role"]; !ok || fmt.Sprintf("%v", v) == "" {
+				attrs["main_role"] = "Engineer"
 			}
 		}
 		d["attributes"] = attrs

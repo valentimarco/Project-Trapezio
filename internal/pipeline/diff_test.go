@@ -1230,7 +1230,7 @@ func TestDiff_MatchWithinFilePreselected(t *testing.T) {
 		diffstageRow(t, d, id, sheetID, chunkID, i+2, map[string]any{
 			"client.name": "Acme", "candidate.first_name": "Mario", "candidate.last_name": "Rossi",
 			"account_manager.name": "Silvia Guidi", "placement.signed_at": fmt.Sprintf("2026-0%d-01", i+3),
-			"placement.fee_percentage": "20", "candidate.role": role,
+			"placement.fee_percentage": "20", "candidate.main_role": role,
 		})
 	}
 	resolveStaged(t, d, id)
@@ -1239,9 +1239,9 @@ func TestDiff_MatchWithinFilePreselected(t *testing.T) {
 	diffrunDiff(t, d, id, "all")
 
 	km := matchOf(t, d, id, "candidate", "mario rossi")
-	c := conflictOn(conflicts(t, d, id), "within_file", "candidate.role", km.ID)
+	c := conflictOn(conflicts(t, d, id), "within_file", "candidate.main_role", km.ID)
 	if c == nil {
-		t.Fatal("no within_file candidate.role conflict")
+		t.Fatal("no within_file candidate.main_role conflict")
 	}
 	if c.ChosenValue == nil || *c.ChosenValue != "Ops" {
 		t.Fatalf("chosen_value = %v, want Ops (the last row's)", c.ChosenValue)
@@ -1281,7 +1281,7 @@ func TestDiff_NameSpellings(t *testing.T) {
 		diffstageRow(t, d, id, sheetID, chunkID, n, map[string]any{
 			"client.name": client, "candidate.first_name": cf, "candidate.last_name": cl,
 			"account_manager.name": am, "placement.signed_at": signed,
-			"placement.fee_percentage": "20", "candidate.role": role,
+			"placement.fee_percentage": "20", "candidate.main_role": role,
 		})
 	}
 	row(2, "moretti energia", "Fabbri", "Andrea", "Silvia Guidi", "2026-03-01", "Dev")
@@ -1322,7 +1322,7 @@ func TestDiff_NameSpellings(t *testing.T) {
 		{km.ID, "candidate.name", []string{candName(t, d, "Andrea", "Fabbri"), candName(t, d, "Fabbri", "Andrea")},
 			candName(t, d, "Andrea", "Fabbri")},
 		// Not a name: the merge rule (last non-null in workbook order).
-		{km.ID, "candidate.role", []string{"Dev", "Ops"}, "Ops"},
+		{km.ID, "candidate.main_role", []string{"Dev", "Ops"}, "Ops"},
 	} {
 		c := conflictOn(cs, "within_file", w.field, w.match)
 		if c == nil {

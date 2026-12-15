@@ -957,7 +957,7 @@ paths:
         and its `account_manager` (options are match ids); subscription
         `amount`, `renewal_day`, `cancelled_at`; client `courtesy_emails`,
         `requires_po`, `fee_percentage` (within_file only); candidate
-        `birth_date`, `nationality`, `role`; account manager `email`; and the
+        `birth_date`, `nationality`, `main_role`; account manager `email`; and the
         **names**: `client.name`, `account_manager.name` (a spelling) and
         `candidate.name`, whose value is the JSON text of
         `{"first_name","last_name"}` (one choice for a swapped split).
@@ -1289,14 +1289,14 @@ components:
 
     Candidate:
       type: object
-      required: [id, first_name, last_name, birth_date, nationality, role, created_at, updated_at]
+      required: [id, first_name, last_name, birth_date, nationality, main_role, created_at, updated_at]
       properties:
         id: { type: string, format: uuid }
         first_name: { type: string }
         last_name: { type: string }
         birth_date: { oneOf: [{ $ref: "#/components/schemas/Date" }, { type: "null" }] }
         nationality: { type: [string, "null"] }
-        role: { type: [string, "null"] }
+        main_role: { type: [string, "null"] }
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
     CandidateInput:
@@ -1308,7 +1308,7 @@ components:
         last_name: { type: string, maxLength: 200 }
         birth_date: { type: [string, "null"], format: date }
         nationality: { type: [string, "null"], maxLength: 100 }
-        role: { type: [string, "null"], maxLength: 200 }
+        main_role: { type: [string, "null"], maxLength: 200 }
     CandidateList:
       type: object
       required: [items, total]
@@ -1354,7 +1354,7 @@ components:
         fee_percentage: { $ref: "#/components/schemas/Percent" }
         role:
           type: [string, "null"]
-          description: "Effective role: the placement's own role, falling back to the candidate's role when the placement has none."
+          description: "Effective role: the placement's own role, falling back to the candidate's main role when the placement has none."
         client_name: { type: string }
         candidate_name: { type: string, description: "first_name last_name" }
         account_manager_name: { type: string }
@@ -1597,7 +1597,7 @@ components:
       description: A catalog field a column maps to; `extra` keeps the value unmapped, `ignore` drops it.
       enum: [client.name, client.fee_percentage, client.courtesy_emails, client.requires_po,
         candidate.full_name, candidate.first_name, candidate.last_name, candidate.birth_date,
-        candidate.nationality, candidate.role, account_manager.name, account_manager.email,
+        candidate.nationality, candidate.main_role, account_manager.name, account_manager.email,
         placement.signed_at, placement.start_date, placement.end_date, placement.ral,
         placement.fee_percentage, placement.fee_amount, placement.fee_invoiced,
         invoice.number, invoice.issued_at, subscription.amount, subscription.renewal_day,
@@ -1758,7 +1758,7 @@ components:
         Values the file carries for the entity (filled by resolve and the
         diff) plus what the user set. Client: `fee_percentage` (string),
         `name`, `courtesy_emails` (string[]), `requires_po`; candidate:
-        `first_name`, `last_name`, `birth_date`, `nationality`, `role`;
+        `first_name`, `last_name`, `birth_date`, `nationality`, `main_role`;
         account manager: `name`, `email`.
       additionalProperties: true
     MatchDecisionInput:
@@ -1849,7 +1849,7 @@ components:
         import_match_id: { type: [string, "null"], format: uuid, description: "Owner when the field belongs to a client/candidate/account manager." }
         field:
           type: string
-          examples: [placement.start_date, account_manager, client.name, candidate.name, candidate.role]
+          examples: [placement.start_date, account_manager, client.name, candidate.name, candidate.main_role]
         db_value: { type: [string, "null"], description: "db_vs_file only." }
         file_value: { type: [string, "null"], description: "db_vs_file only." }
         options:

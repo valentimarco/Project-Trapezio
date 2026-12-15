@@ -48,6 +48,13 @@ func namesFixture(t *testing.T, d *db.DB) (id, moretti, cand, am uuid.UUID) {
 		Bind(dbx.Params{"job": id}).WithContext(bg).Execute(); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := d.X.NewQuery(`UPDATE import_matches
+		SET attributes = attributes || '{"main_role":"Engineer"}'::jsonb
+		WHERE import_job_id = {:job}::uuid AND entity = 'candidate' AND decision = 'create'
+		  AND NOT (attributes ? 'main_role')`).
+		Bind(dbx.Params{"job": id}).WithContext(bg).Execute(); err != nil {
+		t.Fatal(err)
+	}
 	commitsetStatus(t, d, id, "diffing")
 	commitrunDiff(t, d, id, "all")
 	if got := commitstatusOf(t, d, id); got != "awaiting_commit" {

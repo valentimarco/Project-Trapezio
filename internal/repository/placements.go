@@ -17,7 +17,8 @@ import (
 var ErrDuplicateRole = errors.New("store: duplicate placement role")
 
 // Placement is a row of placements, enriched with the referenced names and the
-// effective role (the placement's own role, falling back to the candidate's).
+// effective role (the placement's own role, falling back to the candidate's
+// main role).
 type Placement struct {
 	ID                 uuid.UUID        `db:"id" json:"id"`
 	ClientID           uuid.UUID        `db:"client_id" json:"client_id"`
@@ -132,7 +133,7 @@ type Placements struct{}
 
 const placementColumns = `p.id, p.client_id, p.candidate_id, p.account_manager_id, p.signed_at,
 	p.start_date, p.end_date, p.ral, p.fee_percentage, p.created_at, p.updated_at,
-	COALESCE(p.role, ca.role) AS role,
+	COALESCE(p.role, ca.main_role) AS role,
 	cl.name AS client_name,
 	ca.first_name || ' ' || ca.last_name AS candidate_name,
 	am.name AS account_manager_name`
@@ -193,7 +194,7 @@ func checkDuplicateRole(ctx context.Context, b dbx.Builder, clientID, candidateI
 	q := `SELECT EXISTS (SELECT 1 FROM placements p
 		JOIN candidates c ON c.id = p.candidate_id
 		WHERE p.client_id = {:client}::uuid AND p.candidate_id = {:cand}::uuid
-		AND lower(btrim(COALESCE(p.role, c.role))) = lower(btrim({:role}::text))`
+		AND lower(btrim(COALESCE(p.role, c.main_role))) = lower(btrim({:role}::text))`
 	params := dbx.Params{"client": clientID, "cand": candidateID, "role": role}
 	if exclude != nil {
 		q += " AND p.id <> {:exclude}::uuid"

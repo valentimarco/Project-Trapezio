@@ -304,7 +304,7 @@ func diffTx(ctx context.Context, tx *db.Tx, deps DiffDeps, importJobID uuid.UUID
 
 	// The merged file values go into import_matches.attributes (clients:
 	// fee_percentage/courtesy_emails/requires_po; candidates:
-	// birth_date/nationality/role; account managers: email). This covers
+	// birth_date/nationality/main_role; account managers: email). This covers
 	// client-only sheets, whose rows produce no records at all.
 	if err := exec(ctx, tx, "merge match attributes", updateAttributesSQL); err != nil {
 		return s, err
@@ -761,10 +761,10 @@ SELECT match_id, entity, 'nationality', 'candidate.nationality',
 FROM diff_mat_rows
 WHERE entity = 'candidate' AND coalesce(data->>'candidate.nationality', '') <> ''
 UNION ALL
-SELECT match_id, entity, 'role', 'candidate.role',
-	data->>'candidate.role', sheet_index, row_number, o
+SELECT match_id, entity, 'main_role', 'candidate.main_role',
+	data->>'candidate.main_role', sheet_index, row_number, o
 FROM diff_mat_rows
-WHERE entity = 'candidate' AND coalesce(data->>'candidate.role', '') <> ''
+WHERE entity = 'candidate' AND coalesce(data->>'candidate.main_role', '') <> ''
 UNION ALL
 SELECT match_id, entity, 'email', 'account_manager.email',
 	lower(CASE WHEN jsonb_typeof(data->'account_manager.email') = 'array'
@@ -1130,7 +1130,7 @@ const snapshotCandidatesSQL = `UPDATE import_matches mm
 SET expected = jsonb_build_object(
 	'candidate.birth_date', c.birth_date::text,
 	'candidate.nationality', c.nationality,
-	'candidate.role', c.role,
+	'candidate.main_role', c.main_role,
 	'candidate.name', jsonb_build_object('first_name', c.first_name, 'last_name', c.last_name)::text)
 FROM candidates c
 WHERE mm.import_job_id = {:job}::uuid
@@ -1343,15 +1343,15 @@ WHERE mm.import_job_id = $1 AND sm.entity = 'candidate' AND mm.decision::text = 
 	AND c.nationality IS DISTINCT FROM mm.attributes->>'nationality'
 UNION ALL
 SELECT $1::uuid, 'db_vs_file'::conflict_kind, 'candidate'::conflict_entity, mm.matched_id, mm.id,
-	'candidate.role', c.role, mm.attributes->>'role', part.rowset, 'take_file'::conflict_decision
+	'candidate.main_role', c.main_role, mm.attributes->>'main_role', part.rowset, 'take_file'::conflict_decision
 FROM import_matches mm
 JOIN diff_scope_matches sm ON sm.id = mm.id
 JOIN candidates c ON c.id = mm.matched_id
-JOIN diff_mat_part part ON part.match_id = mm.id AND part.cfield = 'candidate.role'
+JOIN diff_mat_part part ON part.match_id = mm.id AND part.cfield = 'candidate.main_role'
 WHERE mm.import_job_id = $1 AND sm.entity = 'candidate' AND mm.decision::text = 'link'
-	AND mm.attributes ? 'role'
-	AND c.role IS NOT NULL
-	AND c.role IS DISTINCT FROM mm.attributes->>'role'
+	AND mm.attributes ? 'main_role'
+	AND c.main_role IS NOT NULL
+	AND c.main_role IS DISTINCT FROM mm.attributes->>'main_role'
 UNION ALL
 SELECT $1::uuid, 'db_vs_file'::conflict_kind, 'account_manager'::conflict_entity, mm.matched_id, mm.id,
 	'account_manager.email', a.email, mm.attributes->>'email', part.rowset, 'take_file'::conflict_decision

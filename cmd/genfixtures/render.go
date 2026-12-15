@@ -339,7 +339,7 @@ func (r *renderer) placementCols(sm *SheetModel) []colSpec {
 		cols = append(cols, r.col(plan.CandidateFullName, v, kText, func(rc *rowCtx) any { return fullName(rc.cd, sm.SurnameFirst) }))
 	}
 	if v%2 == 0 {
-		cols = append(cols, r.col(plan.CandidateRole, v, kText, func(rc *rowCtx) any { return rc.cd.Role }))
+		cols = append(cols, r.col(plan.CandidateMainRole, v, kText, func(rc *rowCtx) any { return rc.cd.MainRole }))
 	}
 	if v%3 == 1 {
 		cols = append(cols, r.col(plan.CandidateNationality, v, kText, func(rc *rowCtx) any { return rc.cd.Nationality }))

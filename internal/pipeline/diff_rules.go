@@ -55,7 +55,7 @@ var matchFields = []matchField{
 	{Entity: "client", AKey: "requires_po", CField: "client.requires_po"},
 	{Entity: "candidate", AKey: "birth_date", CField: "candidate.birth_date"},
 	{Entity: "candidate", AKey: "nationality", CField: "candidate.nationality"},
-	{Entity: "candidate", AKey: "role", CField: "candidate.role"},
+	{Entity: "candidate", AKey: "main_role", CField: "candidate.main_role"},
 	{Entity: "account_manager", AKey: "email", CField: "account_manager.email"},
 	// Names: the user picks the spelling (within_file: the most frequent one
 	// pre-selected; db_vs_file: a linked entity stored under another spelling,
