@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
+	"unicode/utf8"
 
 	"gyver/internal/apperr"
 	"gyver/internal/db"
@@ -478,6 +480,105 @@ func registerInvoices(e *echo.Echo, d *db.DB) {
 		}
 		if err != nil {
 			return mapInvoiceMutationErr(err, "Only a blocked or ready-for-review invoice can change its candidates")
+		}
+		emitChanged(c.Request().Context(), d, "invoices", m.ID)
+		emitChanged(c.Request().Context(), d, "dashboard")
+		return c.JSON(http.StatusOK, m)
+	})
+	e.POST("/invoices/:id/charges", func(c *echo.Context) error {
+		id, err := parseID(c)
+		if err != nil {
+			return err
+		}
+		in, err := bindInput[repository.ChargeInput](c)
+		if err != nil {
+			return err
+		}
+		var m *repository.Invoice
+		err = d.WithTx(c.Request().Context(), func(tx *db.Tx) error {
+			var err error
+			m, err = r.AddCharge(c.Request().Context(), tx.X, id, in)
+			return err
+		})
+		if err != nil {
+			return mapInvoiceMutationErr(err, "Only a blocked or ready-for-review invoice can change its lines")
+		}
+		emitChanged(c.Request().Context(), d, "invoices", m.ID)
+		emitChanged(c.Request().Context(), d, "dashboard")
+		return c.JSON(http.StatusCreated, m)
+	})
+	e.PUT("/invoices/:id/charges/:chargeId", func(c *echo.Context) error {
+		id, err := parseID(c)
+		if err != nil {
+			return err
+		}
+		chargeID, err := uuid.Parse(c.Param("chargeId"))
+		if err != nil {
+			return apperr.NotFound("The charge is not on this invoice")
+		}
+		in, err := bindInput[repository.ChargeInput](c)
+		if err != nil {
+			return err
+		}
+		var m *repository.Invoice
+		err = d.WithTx(c.Request().Context(), func(tx *db.Tx) error {
+			var err error
+			m, err = r.UpdateCharge(c.Request().Context(), tx.X, id, chargeID, in)
+			return err
+		})
+		if err != nil {
+			return mapInvoiceMutationErr(err, "Only a blocked or ready-for-review invoice can change its lines")
+		}
+		emitChanged(c.Request().Context(), d, "invoices", m.ID)
+		emitChanged(c.Request().Context(), d, "dashboard")
+		return c.JSON(http.StatusOK, m)
+	})
+	e.DELETE("/invoices/:id/charges/:chargeId", func(c *echo.Context) error {
+		id, err := parseID(c)
+		if err != nil {
+			return err
+		}
+		chargeID, err := uuid.Parse(c.Param("chargeId"))
+		if err != nil {
+			return apperr.NotFound("The charge is not on this invoice")
+		}
+		reason := strings.TrimSpace(c.QueryParam("audit_reason"))
+		if reason == "" {
+			return apperr.BadRequest("audit_reason is required")
+		}
+		if utf8.RuneCountInString(reason) > 1000 {
+			return fieldError("audit_reason", "max", "is too long")
+		}
+		var m *repository.Invoice
+		err = d.WithTx(c.Request().Context(), func(tx *db.Tx) error {
+			var err error
+			m, err = r.DeleteCharge(c.Request().Context(), tx.X, id, chargeID, reason)
+			return err
+		})
+		if err != nil {
+			return mapInvoiceMutationErr(err, "Only a manual line on a blocked or ready-for-review invoice can be removed")
+		}
+		emitChanged(c.Request().Context(), d, "invoices", m.ID)
+		emitChanged(c.Request().Context(), d, "dashboard")
+		return c.JSON(http.StatusOK, m)
+	})
+	e.POST("/invoices/:id/charges/:chargeId/reset", func(c *echo.Context) error {
+		id, err := parseID(c)
+		if err != nil {
+			return err
+		}
+		chargeID, err := uuid.Parse(c.Param("chargeId"))
+		if err != nil {
+			return apperr.NotFound("The charge is not on this invoice")
+		}
+		var m *repository.Invoice
+		err = d.WithTx(c.Request().Context(), func(tx *db.Tx) error {
+			var err error
+			m, err = r.ResetCharge(c.Request().Context(), tx.X, id, chargeID)
+			return err
+		})
+		if err != nil {
+			return mapInvoiceMutationErr(err, "Only an overridden computed line on a blocked or ready-for-review invoice can be reset")
 		}
 		emitChanged(c.Request().Context(), d, "invoices", m.ID)
 		emitChanged(c.Request().Context(), d, "dashboard")

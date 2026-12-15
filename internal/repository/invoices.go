@@ -209,6 +209,35 @@ type InvoicePatch struct {
 	AuditReason string  `json:"audit_reason" validate:"required,max=1000"`
 }
 
+// ChargeInput is the body of POST /invoices/{id}/charges and
+// PUT /invoices/{id}/charges/{chargeId}.
+type ChargeInput struct {
+	Description *string          `json:"description" validate:"required,max=500"`
+	Amount      *decimal.Decimal `json:"amount" validate:"required,money"`
+	AuditReason string           `json:"audit_reason" validate:"required,max=1000"`
+}
+
+// Normalize trims text fields.
+func (in *ChargeInput) Normalize() {
+	if in.Description != nil {
+		d := trim(*in.Description)
+		in.Description = &d
+	}
+	in.AuditReason = trim(in.AuditReason)
+}
+
+func (in ChargeInput) values() (string, decimal.Decimal) {
+	desc := ""
+	if in.Description != nil {
+		desc = *in.Description
+	}
+	amount := decimal.Zero
+	if in.Amount != nil {
+		amount = *in.Amount
+	}
+	return desc, amount
+}
+
 // Normalize trims text fields.
 func (p *InvoicePatch) Normalize() {
 	p.AuditReason = trim(p.AuditReason)
@@ -742,6 +771,178 @@ func (r Invoices) RemovePlacement(ctx context.Context, b dbx.Builder, invoiceID,
 	}
 	if n, err := res.RowsAffected(); err == nil && n == 0 {
 		return nil, ErrNotFound
+	}
+	if err := r.Recalculate(ctx, b, invoiceID); err != nil {
+		return nil, err
+	}
+	return r.Get(ctx, b, invoiceID)
+}
+
+func loadCharge(ctx context.Context, b dbx.Builder, invoiceID, chargeID uuid.UUID) (*InvoiceCharge, error) {
+	return one[InvoiceCharge](ctx, b, `SELECT * FROM invoice_charges
+		WHERE id = {:id} AND invoice_id = {:inv}`,
+		dbx.Params{"id": chargeID, "inv": invoiceID})
+}
+
+// AddCharge adds a manual charge to an open invoice and recalculates it.
+func (r Invoices) AddCharge(ctx context.Context, b dbx.Builder, invoiceID uuid.UUID, in ChargeInput) (*Invoice, error) {
+	inv, err := r.getRaw(ctx, b, invoiceID)
+	if err != nil {
+		return nil, err
+	}
+	if inv.Status != "blocked" && inv.Status != "ready_for_review" {
+		return nil, ErrWrongState
+	}
+	desc, amount := in.values()
+	if _, err := b.NewQuery(`INSERT INTO invoice_charges
+		(invoice_id, source, description, amount, overridden, audit_reason)
+		VALUES ({:inv}, 'manual', {:desc}, {:amount}, false, {:reason})`).
+		WithContext(ctx).Bind(dbx.Params{
+		"inv": invoiceID, "desc": desc, "amount": amount, "reason": in.AuditReason,
+	}).Execute(); err != nil {
+		return nil, err
+	}
+	if err := r.Recalculate(ctx, b, invoiceID); err != nil {
+		return nil, err
+	}
+	return r.Get(ctx, b, invoiceID)
+}
+
+// UpdateCharge edits a charge of an open invoice. Editing a computed line sets
+// overridden so later recalculations keep the edited values.
+func (r Invoices) UpdateCharge(ctx context.Context, b dbx.Builder, invoiceID, chargeID uuid.UUID, in ChargeInput) (*Invoice, error) {
+	inv, err := r.getRaw(ctx, b, invoiceID)
+	if err != nil {
+		return nil, err
+	}
+	ch, err := loadCharge(ctx, b, invoiceID, chargeID)
+	if err != nil {
+		return nil, err
+	}
+	if inv.Status != "blocked" && inv.Status != "ready_for_review" {
+		return nil, ErrWrongState
+	}
+	desc, amount := in.values()
+	if _, err := b.NewQuery(`UPDATE invoice_charges
+		SET description = {:desc}, amount = {:amount}, audit_reason = {:reason},
+			overridden = {:overridden}, updated_at = now()
+		WHERE id = {:id} AND invoice_id = {:inv}`).
+		WithContext(ctx).Bind(dbx.Params{
+		"id": chargeID, "inv": invoiceID, "desc": desc, "amount": amount,
+		"reason": in.AuditReason, "overridden": ch.Source != "manual",
+	}).Execute(); err != nil {
+		return nil, err
+	}
+	if err := r.Recalculate(ctx, b, invoiceID); err != nil {
+		return nil, err
+	}
+	return r.Get(ctx, b, invoiceID)
+}
+
+// DeleteCharge removes a manual charge from an open invoice and recalculates
+// it, recording the audit reason on the invoice.
+func (r Invoices) DeleteCharge(ctx context.Context, b dbx.Builder, invoiceID, chargeID uuid.UUID, auditReason string) (*Invoice, error) {
+	inv, err := r.getRaw(ctx, b, invoiceID)
+	if err != nil {
+		return nil, err
+	}
+	ch, err := loadCharge(ctx, b, invoiceID, chargeID)
+	if err != nil {
+		return nil, err
+	}
+	if inv.Status != "blocked" && inv.Status != "ready_for_review" {
+		return nil, ErrWrongState
+	}
+	if ch.Source != "manual" {
+		return nil, ErrWrongState
+	}
+	res, err := b.NewQuery(`DELETE FROM invoice_charges
+		WHERE id = {:id} AND invoice_id = {:inv} AND source = 'manual'`).
+		WithContext(ctx).Bind(dbx.Params{"id": chargeID, "inv": invoiceID}).Execute()
+	if err != nil {
+		return nil, err
+	}
+	if n, err := res.RowsAffected(); err == nil && n == 0 {
+		return nil, ErrNotFound
+	}
+	if _, err := b.NewQuery(`UPDATE invoices SET audit_reason = {:reason}, updated_at = now()
+		WHERE id = {:id}`).
+		WithContext(ctx).Bind(dbx.Params{"id": invoiceID, "reason": auditReason}).Execute(); err != nil {
+		return nil, err
+	}
+	if err := r.Recalculate(ctx, b, invoiceID); err != nil {
+		return nil, err
+	}
+	return r.Get(ctx, b, invoiceID)
+}
+
+// ResetCharge drops an override on a computed charge, restores its computed
+// values and recalculates the invoice.
+func (r Invoices) ResetCharge(ctx context.Context, b dbx.Builder, invoiceID, chargeID uuid.UUID) (*Invoice, error) {
+	inv, err := r.getRaw(ctx, b, invoiceID)
+	if err != nil {
+		return nil, err
+	}
+	ch, err := loadCharge(ctx, b, invoiceID, chargeID)
+	if err != nil {
+		return nil, err
+	}
+	if inv.Status != "blocked" && inv.Status != "ready_for_review" {
+		return nil, ErrWrongState
+	}
+	if ch.Source == "manual" || !ch.Overridden {
+		return nil, ErrWrongState
+	}
+	switch ch.Source {
+	case "placement":
+		if ch.PlacementID == nil {
+			return nil, ErrWrongState
+		}
+		line, err := loadPlacementLine(ctx, b, *ch.PlacementID)
+		if err != nil {
+			return nil, err
+		}
+		amount, calc := FeeAmount(line.RAL, line.FeePercentage)
+		var amountArg, calcArg any
+		if amount != nil {
+			amountArg = *amount
+		}
+		if calc != nil {
+			calcArg = *calc
+		}
+		if _, err := b.NewQuery(`UPDATE invoice_charges
+			SET description = {:desc}, amount = {:amount}, calculation = {:calc},
+				overridden = false, audit_reason = NULL, updated_at = now()
+			WHERE id = {:id} AND invoice_id = {:inv}`).
+			WithContext(ctx).Bind(dbx.Params{
+			"id": chargeID, "inv": invoiceID, "desc": "Success fee · " + line.CandidateName,
+			"amount": amountArg, "calc": calcArg,
+		}).Execute(); err != nil {
+			return nil, err
+		}
+	case "subscription":
+		if ch.SubscriptionID == nil {
+			return nil, ErrWrongState
+		}
+		var amount decimal.Decimal
+		if err := b.NewQuery("SELECT amount FROM subscriptions WHERE id = {:id}").
+			WithContext(ctx).Bind(dbx.Params{"id": *ch.SubscriptionID}).Row(&amount); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil, ErrNotFound
+			}
+			return nil, err
+		}
+		if _, err := b.NewQuery(`UPDATE invoice_charges
+			SET description = 'Monthly subscription', amount = {:amount}, calculation = NULL,
+				overridden = false, audit_reason = NULL, updated_at = now()
+			WHERE id = {:id} AND invoice_id = {:inv}`).
+			WithContext(ctx).Bind(dbx.Params{
+			"id": chargeID, "inv": invoiceID, "amount": amount,
+		}).Execute(); err != nil {
+			return nil, err
+		}
+	default:
+		return nil, ErrWrongState
 	}
 	if err := r.Recalculate(ctx, b, invoiceID); err != nil {
 		return nil, err

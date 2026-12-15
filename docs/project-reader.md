@@ -33,14 +33,14 @@ Two rules shape everything:
 | Import pipeline (upload, profile, plan, split, chunks, resolve, matches, diff, conflicts, commit) | **Done and tested** against fixtures; the LLM stage works but the free model used here is unreliable, so tests supply the plan |
 | Entities CRUD (clients, candidates, account managers, placements, subscriptions) | **Done**. Placements now have a role, RAL must be > 0 |
 | Billing configuration (settings, client rules, invoice templates, catalogue, sample preview) | **Done** |
-| Invoices: read model, missing-item evaluation, fill, notes/PO, delete | **Done** |
+| Invoices: read model, missing-item evaluation, fill, notes/PO, line editing, delete | **Done** |
 | Billing run (the calculation), manual invoices, add/remove candidates | **Done** |
 | Preview, PDF (stored), issue without email, paid flag | **Done** |
 | Reports (subscriptions due, chase list), dashboard, `changed` events, read-all, `clients_created` | **Done** |
 | Frontend (all pages) | **Done**, running against the real backend (the browser mock layer was removed) |
 | Backend E2E with real `curl` (223 checks) | **Done**; the scripts and the report are kept locally, outside git, in `.opencode/plan/e2e/` and `.opencode/plan/2026-12-15-backend-e2e-report.md` |
-| Frontend on the real billing backend (P8) | **Done**: the mock layer is gone, the frontend talks only to the Go API. Still missing in the backend: the four invoice-line endpoints (add, edit, delete, reset a charge), so those buttons in the invoice editor answer 404 |
-| Invoice line editing (override an amount, reset it, manual lines) | **Not built** (the frontend shows the actions, the backend has no endpoints yet) |
+| Frontend on the real billing backend (P8) | **Done**: the mock layer is gone, the frontend talks only to the Go API. The four invoice-line endpoints (add, edit, delete, reset a charge) are implemented |
+| Invoice line editing (override an amount, reset it, manual lines) | **Done** (the four invoice-line endpoints back the invoice editor actions) |
 | Email delivery | **Out of scope** (Send = issue: number plus stored PDF, delivery stays `not_sent`) |
 | Daily scheduled billing run | **TODO** (marked `TODO(schedule)` in `internal/pipeline/jobs.go`) |
 
@@ -290,6 +290,8 @@ Nuxt 4 SPA, **Nuxt UI 4 defaults only** (no custom design system), Pinia plus Pi
 | Candidates | List with "no main role" flags and an Incomplete tab; edit panel. |
 | Templates | List (Make default); editor with a rich-text body, fields as chips, custom fields and catalogue panels, live server-rendered preview. |
 | Reports | Active placements, engineers at a client, fees due, subscriptions due, chase list, relationship tree. |
+
+A placement counts as **active** when it is signed (`signed_at` reached) and not ended (`end_date` empty or not past). Its start date is ignored, because it is often unknown. This is the `active_placements` view and drives the client's Placements tab filter and the Active placements and Engineers reports.
 | Settings | Agency details and logo. |
 
 Shared building blocks (`components/shared`): `DataTable` (sortable on the loaded page, row click, optional chevron), `ListToolbar`, `ListSearch`, `PageHeader`. Conventions: every list page uses them so pages feel identical; money and percentages stay strings; the route holds filter and page state.
@@ -327,8 +329,7 @@ The billing contract was written first and the frontend was built against a brow
 
 ## 12. Open items
 
-- Delete the demo "Accept all" buttons (`grep -rn 'TODO(demo)' frontend`). Implement the four invoice-line endpoints (`POST/PUT/DELETE /invoices/{id}/charges[/{chargeId}]`, `POST .../reset`) that the invoice editor calls.
-- Invoice line editing: override an amount (with audit reason), reset it, manual lines.
+- Delete the demo "Accept all" buttons (`grep -rn 'TODO(demo)' frontend`). The four invoice-line endpoints (`POST/PUT/DELETE /invoices/{id}/charges[/{chargeId}]`, `POST .../reset`) are implemented.
 - Email delivery (SMTP, delivery job, `invoice_sent` notifications; the enum values already exist).
 - Daily scheduled billing run.
 - Backend sort and filter parameters (tables sort only the loaded page; the candidates "Incomplete" tab filters only the loaded page).

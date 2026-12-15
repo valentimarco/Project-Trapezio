@@ -322,12 +322,12 @@ func TestPlacements_ListFilters(t *testing.T) {
 	// Active means signed and not ended: the start date is ignored, because it
 	// is often unknown (imported rows) or still ahead.
 	for _, p := range []string{
-		r.placementRoleAt("2020-01-01", "Started", `,"start_date":"2020-01-01"`),             // active
-		r.placementRoleAt("2020-01-02", "Start unknown", ``),                                 // active: no start date
-		r.placementRoleAt("2020-01-03", "Starts later", `,"start_date":"2999-01-01"`),        // active: assigned, not started yet
-		r.placementRoleAt("2020-01-04", "Open ended", `,"start_date":"2020-02-01"`),          // active: no end date
+		r.placementRoleAt("2020-01-01", "Started", `,"start_date":"2020-01-01"`),                       // active
+		r.placementRoleAt("2020-01-02", "Start unknown", ``),                                           // active: no start date
+		r.placementRoleAt("2020-01-03", "Starts later", `,"start_date":"2999-01-01"`),                  // active: assigned, not started yet
+		r.placementRoleAt("2020-01-04", "Open ended", `,"start_date":"2020-02-01"`),                    // active: no end date
 		r.placementRoleAt("2019-01-01", "Ended", `,"start_date":"2019-02-01","end_date":"2020-02-01"`), // not active: end expired
-		r.placementRoleAt("2999-01-01", "Not signed yet", ``),                               // not active: signed in the future
+		r.placementRoleAt("2999-01-01", "Not signed yet", ``),                                          // not active: signed in the future
 	} {
 		if st, m := e.do(t, "POST", "/placements", p); st != 201 {
 			t.Fatalf("create %d %v", st, m)
