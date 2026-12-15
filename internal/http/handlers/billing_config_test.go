@@ -366,8 +366,8 @@ func TestTemplatePreview_SampleAndInvoiceID(t *testing.T) {
 		t.Fatalf("unknown field %d %v", st, m)
 	}
 	st, m = e.do(t, "POST", "/invoice-templates/preview", `{"body_html":"<p>x</p>","invoice_id":"0198a000-0000-7000-8000-000000000000"}`)
-	if st != 501 || errCode(m) != "not_implemented" {
-		t.Fatalf("preview with invoice %d %v", st, m)
+	if st != 404 || errCode(m) != "not_found" {
+		t.Fatalf("preview with unknown invoice %d %v", st, m)
 	}
 }
 

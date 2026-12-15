@@ -255,6 +255,7 @@ func serve(withWorkers bool) error {
 		Telemetry: tel,
 		Hub:       hub,
 		DB:        d,
+		Store:     deps.Store,
 		Importer:  deps, // mounts the tus handler (Store and River are set)
 	})
 	if withWorkers {

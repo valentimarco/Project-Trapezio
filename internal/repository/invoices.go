@@ -105,6 +105,7 @@ type Invoice struct {
 	DeliveryAttemptedAt *time.Time                  `db:"delivery_attempted_at"`
 	DeliverySentAt      *time.Time                  `db:"delivery_sent_at"`
 	DeliveryError       *string                     `db:"delivery_error"`
+	PDFKey              *string                     `db:"pdf_key"`
 	Overdue             bool                        `db:"overdue"`
 	CreatedAt           time.Time                   `db:"created_at"`
 	UpdatedAt           time.Time                   `db:"updated_at"`

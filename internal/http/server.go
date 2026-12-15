@@ -15,8 +15,10 @@ import (
 	"gyver/internal/db"
 	"gyver/internal/events"
 	"gyver/internal/http/handlers"
+	"gyver/internal/invoicepdf"
 	"gyver/internal/jobs"
 	"gyver/internal/pipeline"
+	"gyver/internal/storage"
 	"gyver/internal/telemetry"
 	"gyver/internal/upload"
 
@@ -34,6 +36,9 @@ type Deps struct {
 	// Hub and DB are optional; event routes are registered only when both are set.
 	Hub *events.Hub
 	DB  *db.DB
+	// Store holds invoice PDFs and other blobs. When nil, the importer's
+	// store is used if present.
+	Store storage.Storage
 	// Importer is optional; when it has a DB and a Store the tus upload
 	// routes are mounted under /uploads.
 	Importer *pipeline.Deps
@@ -127,6 +132,11 @@ func NewServer(d Deps) *echo.Echo {
 		if rc != nil {
 			handlers.RegisterBillingRuns(e, d.DB, rc)
 		}
+		store := d.Store
+		if store == nil && d.Importer != nil {
+			store = d.Importer.Store
+		}
+		handlers.RegisterInvoiceIssue(e, d.DB, store, invoicepdf.New(d.Config.ChromeBin))
 	}
 	if d.Importer != nil && d.Importer.DB != nil && d.Importer.River != nil {
 		handlers.RegisterImports(e, d.Importer.DB, d.Importer.River, d.Importer.Tel, d.Importer.Store)
