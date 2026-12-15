@@ -7,6 +7,9 @@ type Config struct {
 	DatabaseURL string `env:"DATABASE_URL,required,notEmpty"`
 	HTTPAddr    string `env:"HTTP_ADDR" envDefault:":8080"`
 	DataDir     string `env:"DATA_DIR" envDefault:"/data"`
+	// ChromeBin is the optional path to a headless Chromium/Chrome binary
+	// used to render invoice PDFs. Empty falls back to the pure-Go renderer.
+	ChromeBin string `env:"CHROME_BIN"`
 	// MigrationsDir points at the goose SQL migrations. They live outside the
 	// binary (run once via the one-shot compose service), so the binary reads
 	// them from a path instead of an embed.
@@ -54,6 +57,10 @@ type Config struct {
 	// (see db.Open); the default must cover the default queue's 10 workers
 	// plus the chunks queue plus headroom.
 	DBMaxConns int `env:"DB_MAX_CONNS" envDefault:"32"`
+
+	// BillingRunAfterImport enqueues a billing run (trigger import_commit)
+	// when an import commit completes. Off by default (decision 5).
+	BillingRunAfterImport bool `env:"BILLING_RUN_AFTER_IMPORT" envDefault:"false"`
 }
 
 // Load parses the environment into a Config.

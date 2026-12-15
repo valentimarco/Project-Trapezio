@@ -1,0 +1,1512 @@
+openapi: 3.1.0
+info:
+  title: Gyver billing API (draft)
+  version: 0.2.0-draft
+  description: |
+    **Draft contract owned by the frontend** (see
+    `.opencode/plan/2026-12-13-gyver-frontend-design.md`). The backend does
+    not implement it yet; in dev the frontend serves these endpoints with MSW
+    fakes. When the backend implements it, this file is merged into
+    `openapi.yaml` and deleted.
+
+    It holds two kinds of entries:
+    - **New** endpoints and schemas (billing runs, rules, templates, invoice
+      actions, settings, dashboard).
+    - **Modified** existing endpoints/schemas, re-declared here in full with
+      `x-modifies` naming what they replace in `openapi.yaml`.
+
+    All conventions of `openapi.yaml` apply unchanged: money/percent strings
+    with 2 decimals, `YYYY-MM-DD` dates, `{items,total}` lists with
+    `limit`/`offset`, strict request bodies, the error envelope.
+
+    ## Invoice lifecycle (MVP)
+    `blocked ⇄ ready_for_review → issued → paid`
+    - `blocked ⇄ ready_for_review` is automatic: after every calculation,
+      fill or rules change the backend re-evaluates `missing` and
+      `rule_checks`; empty `missing` and all checks passed → `ready_for_review`.
+    - `POST /invoices/{id}/send` (only `ready_for_review`) renders the invoice
+      with its template and emails it to the agency email (Settings) with the
+      client's courtesy copies in CC. On success: number assigned, `issued`.
+      On failure: stays `ready_for_review`, `delivery.status = failed`.
+    - `paid` is set and unset by hand.
+    - "Overdue" is not a status: the backend computes `Invoice.overdue`
+      (`issued` and `due_date` < today). The frontend never computes billing
+      values; everything here is backend work.
+
+    ## Missing items
+    - `owned_field`: data Gyver stores (e.g. `placement.ral`). A fill writes
+      it back to the source record and recalculates every dependent invoice.
+    - `invoice_field`: dynamic data Gyver doesn't control (e.g. an external
+      CRM id). A fill is stored on this invoice only (`fields`), never on an
+      entity, never reused.
+    - `client_setup`: the client has no rules or no template; fixed on the
+      client, not on the invoice.
+security: []
+servers:
+  - url: http://localhost:8080
+tags:
+  - name: dashboard
+  - name: settings
+  - name: rules
+  - name: templates
+  - name: billing-runs
+  - name: invoices
+  - name: clients
+  - name: placements
+  - name: reports
+  - name: import-review
+  - name: events
+
+paths:
+  # ------------------------------------------------------------ dashboard
+  /dashboard:
+    get:
+      operationId: getDashboard
+      tags: [dashboard]
+      summary: Counters for the home page
+      responses:
+        "200":
+          description: The counters
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Dashboard" }
+
+  # ------------------------------------------------------------- settings
+  /settings:
+    get:
+      operationId: getSettings
+      tags: [settings]
+      summary: Agency settings
+      responses:
+        "200":
+          description: The settings (defaults with empty values before the first save)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Settings" }
+    put:
+      operationId: updateSettings
+      tags: [settings]
+      summary: Replace the agency settings
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SettingsInput" }
+      responses:
+        "200":
+          description: Saved
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Settings" }
+        "400": { $ref: "./openapi.yaml#/components/responses/Error" }
+        "422": { $ref: "./openapi.yaml#/components/responses/Error" }
+
+  # ---------------------------------------------------------------- rules
+  /rule-types:
+    get:
+      operationId: listRuleTypes
+      tags: [rules]
+      summary: The rule block catalogue (drives the palette)
+      responses:
+        "200":
+          description: Every block type, in palette order
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/RuleTypeInfo" }
+  /clients/{id}/rules:
+    parameters: [{ $ref: "./openapi.yaml#/components/parameters/Id" }]
+    get:
+      operationId: getClientRules
+      tags: [rules]
+      summary: A client's rule blocks and template
+      responses:
+        "200":
+          description: The rule set (`configured=false` and no rules for a new client)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RuleSet" }
+        "404": { $ref: "./openapi.yaml#/components/responses/Error" }
+    put:
+      operationId: updateClientRules
+      tags: [rules]
+      summary: Replace a client's rule blocks and template
+      description: |
+        Replaces the whole ordered list. Saving marks the client configured
+        (also with an empty list: "no rules" is a valid configuration).
+        Every open (`blocked`/`ready_for_review`) invoice of the client is
+        re-evaluated; a `changed` event with `resource: invoices` follows.
+        Each block type may appear at most `max_per_client` times
+        (`422 validation_failed` otherwise).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/RuleSetInput" }
+      responses:
+        "200":
+          description: Saved
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RuleSet" }
+        "400": { $ref: "./openapi.yaml#/components/responses/Error" }
+        "404": { $ref: "./openapi.yaml#/components/responses/Error" }
+        "422": { $ref: "./openapi.yaml#/components/responses/Error" }
+
+  # ------------------------------------------------------------ templates
+  /invoice-templates:
+    get:
+      operationId: listInvoiceTemplates
+      tags: [templates]
+      summary: List templates
+      parameters:
+        - $ref: "./openapi.yaml#/components/parameters/Limit"
+        - $ref: "./openapi.yaml#/components/parameters/Offset"
+      responses:
+        "200":
+          description: A page of templates
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/InvoiceTemplateList" }
+    post:
+      operationId: createInvoiceTemplate
+      tags: [templates]
+      summary: Create a template
+      description: The first template created becomes the default.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/InvoiceTemplateInput" }
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/InvoiceTemplate" }
+        "400": { $ref: "./openapi.yaml#/components/responses/Error" }
+        "422": { $ref: "./openapi.yaml#/components/responses/Error" }
+  /invoice-templates/catalog:
+    get:
+      operationId: getTemplateFieldCatalog
+      tags: [templates]
+      summary: The fields a template can insert (drives the `{` menu)
+      responses:
+        "200":
+          description: Built-in fields, grouped, with sample values for the local preview
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/CatalogField" }
+  /invoice-templates/preview:
+    post:
+      operationId: previewInvoiceTemplate
+      tags: [templates]
+      summary: Render a (possibly unsaved) template
+      description: |
+        With `invoice_id`, renders with that invoice's data (missing values
+        shown as a "missing" marker); without, with the catalogue's sample
+        values.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [body_html]
+              additionalProperties: false
+              properties:
+                body_html: { type: string }
+                fields:
+                  type: array
+                  items: { $ref: "#/components/schemas/TemplateField" }
+                invoice_id: { type: string, format: uuid }
+      responses:
+        "200":
+          description: The rendered HTML
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [html]
+                properties:
+                  html: { type: string }
+        "400": { $ref: "./openapi.yaml#/components/responses/Error" }
+        "422": { $ref: "./openapi.yaml#/components/responses/Error" }
+  /invoice-templates/{id}:
+    parameters: [{ $ref: "./openapi.yaml#/components/parameters/Id" }]
+    get:
+      operationId: getInvoiceTemplate
+      tags: [templates]
+      summary: Get a template
+      responses:
+        "200":
+          description: The template
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/InvoiceTemplate" }
+        "404": { $ref: "./openapi.yaml#/components/responses/Error" }
+    put:
+      operationId: updateInvoiceTemplate
+      tags: [templates]
+      summary: Replace a template
+      description: |
+        Open invoices using it are re-evaluated (a newly required custom
+        field adds an `invoice_field` missing item); `changed` follows.
+        `is_default: true` clears the flag on the previous default.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/InvoiceTemplateInput" }
+      responses:
+        "200":
+          description: Updated
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/InvoiceTemplate" }
+        "400": { $ref: "./openapi.yaml#/components/responses/Error" }
+        "404": { $ref: "./openapi.yaml#/components/responses/Error" }
+        "422": { $ref: "./openapi.yaml#/components/responses/Error" }
+    delete:
+      operationId: deleteInvoiceTemplate
+      tags: [templates]
+      summary: Delete a template
+      description: "`409 in_use` while a client or an open invoice uses it, or when it is the default."
+      responses:
+        "204": { description: Deleted }
+        "404": { $ref: "./openapi.yaml#/components/responses/Error" }
+        "409": { $ref: "./openapi.yaml#/components/responses/Error" }
+
+  # --------------------------------------------------------- billing runs
+  /billing-runs:
+    get:
+      operationId: listBillingRuns
+      tags: [billing-runs]
+      summary: List billing runs, newest first
+      parameters:
+        - $ref: "./openapi.yaml#/components/parameters/Limit"
+        - $ref: "./openapi.yaml#/components/parameters/Offset"
+      responses:
+        "200":
+          description: A page of runs
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BillingRunList" }
+    post:
+      operationId: startBillingRun
+      tags: [billing-runs]
+      summary: Calculate invoices now
+      description: |
+        Queues a run (`trigger: manual`). The backend also starts runs by
+        itself after each import commit (`import_commit`) and daily
+        (`schedule`). A run creates invoices for newly due charges and
+        recalculates open ones; it never touches `issued`/`paid` invoices.
+        `409 billing_run_running` while another run is queued or running
+        (`details: {"billing_run_id"}`).
+      responses:
+        "202":
+          description: Queued
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BillingRun" }
+        "409": { $ref: "./openapi.yaml#/components/responses/Error" }
+  /billing-runs/{id}:
+    parameters: [{ $ref: "./openapi.yaml#/components/parameters/Id" }]
+    get:
+      operationId: getBillingRun
+      tags: [billing-runs]
+      summary: Get a run
+      responses:
+        "200":
+          description: The run
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BillingRun" }
+        "404": { $ref: "./openapi.yaml#/components/responses/Error" }
+
+  # ------------------------------------------------------------- invoices
+  /invoices:
+    x-modifies: "openapi.yaml GET /invoices (adds overdue, has_missing, q; items are the new Invoice)"
+    get:
+      operationId: listInvoices
+      tags: [invoices]
+      summary: List invoices (without their charges)
+      parameters:
+        - { name: client_id, in: query, schema: { type: string, format: uuid } }
+        - { name: status, in: query, schema: { $ref: "#/components/schemas/InvoiceStatus" } }
+        - name: overdue
+          in: query
+          description: "`true`: only `issued` invoices whose `due_date` is before today."
+          schema: { type: boolean }
+        - name: has_missing
+          in: query
+          description: "`true`: only invoices with at least one missing item."
+          schema: { type: boolean }
+        - name: delivery_status
+          in: query
+          description: "Filter on `delivery.status` (e.g. `failed` for Home's send failures)."
+          schema: { type: string, enum: [not_sent, queued, sent, failed] }
+        - name: q
+          in: query
+          description: Case-insensitive search on client name and invoice number.
+          schema: { type: string }
+        - $ref: "./openapi.yaml#/components/parameters/Limit"
+        - $ref: "./openapi.yaml#/components/parameters/Offset"
+      responses:
+        "200":
+          description: A page of invoices, open ones oldest billing date first, then the rest newest first
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/InvoiceList" }
+        "400": { $ref: "./openapi.yaml#/components/responses/Error" }
+    post:
+      operationId: createInvoice
+      tags: [invoices]
+      summary: Create an invoice by hand
+      description: |
+        Creates an invoice for the client from the candidates to bill and,
+        optionally, the client's monthly subscription: the `kind` is
+        `placement` with only placements, `subscription` with only the
+        subscription, `both` with both, and `manual` (no lines) with neither.
+        It renders with the client's template (the client rule set's
+        `template_id`, else the default template). `missing` is computed as
+        for any invoice: a `client:<id>:rules` `client_setup` item when the
+        client has no saved rules, one `fields.<key>` `invoice_field` item for
+        every required template field, and a `placement:<id>:ral`
+        `owned_field` item for every billed candidate whose RAL is still
+        unknown. Status is `blocked` when anything is missing, else
+        `ready_for_review`. A placement that does not belong to the client or
+        is already on an invoice is `422` (`details`: FieldError with
+        `field` = `placement_ids`); `include_subscription` is `422` when the
+        client has no `active` subscription.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/InvoiceCreateInput" }
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Invoice" }
+        "400": { $ref: "./openapi.yaml#/components/responses/Error" }
+        "404": { $ref: "./openapi.yaml#/components/responses/Error" }
+        "422": { $ref: "./openapi.yaml#/components/responses/Error" }
+  /invoices/{id}:
+    x-modifies: "openapi.yaml /invoices/{id} (new Invoice shape; adds DELETE)"
+    parameters: [{ $ref: "./openapi.yaml#/components/parameters/Id" }]
+    get:
+      operationId: getInvoice
+      tags: [invoices]
+      summary: Get an invoice with its charges
+      responses:
+        "200":
+          description: The invoice
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Invoice" }
+        "404": { $ref: "./openapi.yaml#/components/responses/Error" }
+    patch:
+      operationId: patchInvoice
+      tags: [invoices]
+      summary: Edit notes or PO number (unchanged from openapi.yaml)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "./openapi.yaml#/components/schemas/InvoicePatch" }
+      responses:
+        "200":
+          description: Updated
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Invoice" }
+        "400": { $ref: "./openapi.yaml#/components/responses/Error" }
+        "404": { $ref: "./openapi.yaml#/components/responses/Error" }
+        "422": { $ref: "./openapi.yaml#/components/responses/Error" }
+    delete:
+      operationId: deleteInvoice
+      tags: [invoices]
+      summary: Delete an invoice that was not issued
+      description: |
+        Only `blocked` or `ready_for_review` (`409 wrong_state` otherwise).
+        The next billing run recreates it while its charges are still due;
+        to stop billing a fee, change or delete the placement.
+      responses:
+        "204": { description: Deleted }
+        "404": { $ref: "./openapi.yaml#/components/responses/Error" }
+        "409": { $ref: "./openapi.yaml#/components/responses/Error" }
+  /invoices/{id}/fill:
+    parameters: [{ $ref: "./openapi.yaml#/components/parameters/Id" }]
+    post:
+      operationId: fillInvoice
+      tags: [invoices]
+      summary: Fill missing items
+      description: |
+        Only `blocked` or `ready_for_review`. Each value is keyed by the
+        missing item's `key`. `owned_field` values are written to their
+        source record (same validation as the entity's own endpoint);
+        `invoice_field` values are stored in this invoice's `fields`. All in
+        one transaction; this invoice is recalculated synchronously and
+        returned; other invoices depending on a written record are
+        recalculated after, announced by a `changed` event.
+        An unknown key is `422` (`details`: FieldError with `field` = key).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [values]
+              additionalProperties: false
+              properties:
+                values:
+                  type: array
+                  minItems: 1
+                  items:
+                    type: object
+                    required: [key, value]
+                    additionalProperties: false
+                    properties:
+                      key: { type: string, example: "placement:0193b2c4-…:ral" }
+                      value: { type: string, example: "35000.00" }
+      responses:
+        "200":
+          description: The invoice after the fill
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Invoice" }
+        "400": { $ref: "./openapi.yaml#/components/responses/Error" }
+        "404": { $ref: "./openapi.yaml#/components/responses/Error" }
+        "409": { $ref: "./openapi.yaml#/components/responses/Error" }
+        "422": { $ref: "./openapi.yaml#/components/responses/Error" }
+  /invoices/{id}/charges:
+    parameters: [{ $ref: "./openapi.yaml#/components/parameters/Id" }]
+    post:
+      operationId: addInvoiceCharge
+      tags: [invoices]
+      summary: Add a manual line
+      description: Only `blocked` or `ready_for_review`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ChargeInput" }
+      responses:
+        "201":
+          description: The invoice after the change
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Invoice" }
+        "400": { $ref: "./openapi.yaml#/components/responses/Error" }
+        "404": { $ref: "./openapi.yaml#/components/responses/Error" }
+        "409": { $ref: "./openapi.yaml#/components/responses/Error" }
+        "422": { $ref: "./openapi.yaml#/components/responses/Error" }
+  /invoices/{id}/charges/{chargeId}:
+    parameters:
+      - $ref: "./openapi.yaml#/components/parameters/Id"
+      - { name: chargeId, in: path, required: true, schema: { type: string, format: uuid } }
+    put:
+      operationId: updateInvoiceCharge
+      tags: [invoices]
+      summary: Edit a line
+      description: |
+        Only `blocked` or `ready_for_review`. Editing a computed line
+        (`source` placement/subscription) sets `overridden: true`: later
+        recalculations keep the edited values until `reset`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ChargeInput" }
+      responses:
+        "200":
+          description: The invoice after the change
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Invoice" }
+        "400": { $ref: "./openapi.yaml#/components/responses/Error" }
+        "404": { $ref: "./openapi.yaml#/components/responses/Error" }
+        "409": { $ref: "./openapi.yaml#/components/responses/Error" }
+        "422": { $ref: "./openapi.yaml#/components/responses/Error" }
+    delete:
+      operationId: deleteInvoiceCharge
+      tags: [invoices]
+      summary: Remove a manual line
+      description: Only manual lines (`409 wrong_state` for computed ones), only before `issued`.
+      parameters:
+        - { name: audit_reason, in: query, required: true, schema: { type: string, maxLength: 1000 } }
+      responses:
+        "200":
+          description: The invoice after the change
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Invoice" }
+        "404": { $ref: "./openapi.yaml#/components/responses/Error" }
+        "409": { $ref: "./openapi.yaml#/components/responses/Error" }
+  /invoices/{id}/charges/{chargeId}/reset:
+    parameters:
+      - $ref: "./openapi.yaml#/components/parameters/Id"
+      - { name: chargeId, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      operationId: resetInvoiceCharge
+      tags: [invoices]
+      summary: Drop a line's override and recalculate it
+      responses:
+        "200":
+          description: The invoice after the reset
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Invoice" }
+        "404": { $ref: "./openapi.yaml#/components/responses/Error" }
+        "409": { $ref: "./openapi.yaml#/components/responses/Error" }
+  /invoices/{id}/placements:
+    parameters: [{ $ref: "./openapi.yaml#/components/parameters/Id" }]
+    post:
+      operationId: addInvoicePlacements
+      tags: [invoices]
+      summary: Add the candidates to bill
+      description: |
+        Only `blocked` or `ready_for_review` (`409 wrong_state` otherwise).
+        One `placement` charge per chosen placement; `total`, `kind` and
+        `missing` are recomputed with them. A placement that is not the
+        invoice's client's, or that is already on an invoice, is `422`
+        (`details`: FieldError with `field` = `placement_ids`). The invoice
+        is returned after the change.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/InvoicePlacementsInput" }
+      responses:
+        "200":
+          description: The invoice after the change
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Invoice" }
+        "404": { $ref: "./openapi.yaml#/components/responses/Error" }
+        "409": { $ref: "./openapi.yaml#/components/responses/Error" }
+        "422": { $ref: "./openapi.yaml#/components/responses/Error" }
+  /invoices/{id}/placements/{placementId}:
+    parameters:
+      - $ref: "./openapi.yaml#/components/parameters/Id"
+      - { name: placementId, in: path, required: true, schema: { type: string, format: uuid } }
+    delete:
+      operationId: removeInvoicePlacement
+      tags: [invoices]
+      summary: Stop billing a candidate on this invoice
+      description: |
+        Removes that placement's charge; the candidate goes back to the
+        unbilled placements. Only `blocked` or `ready_for_review`
+        (`409 wrong_state` otherwise). The invoice is returned after the
+        change.
+      responses:
+        "200":
+          description: The invoice after the change
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Invoice" }
+        "404": { $ref: "./openapi.yaml#/components/responses/Error" }
+        "409": { $ref: "./openapi.yaml#/components/responses/Error" }
+  /invoices/{id}/send:
+    parameters: [{ $ref: "./openapi.yaml#/components/parameters/Id" }]
+    post:
+      operationId: sendInvoice
+      tags: [invoices]
+      summary: Issue the invoice by sending it
+      description: |
+        Only `ready_for_review` (`409 wrong_state`), and only when the agency
+        email is set (`422`, details `["agency_email_missing"]`). Queues the
+        delivery: `delivery.status = queued`. The job renders the PDF, emails
+        it to the agency email with the courtesy copies in CC, assigns the
+        number and sets `issued` + `issued_at` (`invoice_sent`
+        notification). On failure `delivery.status = failed` with `error`,
+        status unchanged (`invoice_send_failed` notification); sending again
+        retries. `409 send_in_progress` while queued.
+      responses:
+        "202":
+          description: Delivery queued
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Invoice" }
+        "404": { $ref: "./openapi.yaml#/components/responses/Error" }
+        "409": { $ref: "./openapi.yaml#/components/responses/Error" }
+        "422": { $ref: "./openapi.yaml#/components/responses/Error" }
+  /invoices/{id}/mark-paid:
+    parameters: [{ $ref: "./openapi.yaml#/components/parameters/Id" }]
+    post:
+      operationId: markInvoicePaid
+      tags: [invoices]
+      summary: Mark an issued invoice paid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [paid_at]
+              additionalProperties: false
+              properties:
+                paid_at: { $ref: "./openapi.yaml#/components/schemas/Date" }
+      responses:
+        "200":
+          description: Paid
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Invoice" }
+        "404": { $ref: "./openapi.yaml#/components/responses/Error" }
+        "409": { $ref: "./openapi.yaml#/components/responses/Error" }
+        "422": { $ref: "./openapi.yaml#/components/responses/Error" }
+  /invoices/{id}/mark-unpaid:
+    parameters: [{ $ref: "./openapi.yaml#/components/parameters/Id" }]
+    post:
+      operationId: markInvoiceUnpaid
+      tags: [invoices]
+      summary: Undo mark-paid (back to issued)
+      responses:
+        "200":
+          description: Back to issued
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Invoice" }
+        "404": { $ref: "./openapi.yaml#/components/responses/Error" }
+        "409": { $ref: "./openapi.yaml#/components/responses/Error" }
+  /invoices/{id}/preview:
+    parameters: [{ $ref: "./openapi.yaml#/components/parameters/Id" }]
+    get:
+      operationId: previewInvoice
+      tags: [invoices]
+      summary: The invoice rendered with its template
+      responses:
+        "200":
+          description: HTML (missing values shown with a "missing" marker)
+          content:
+            text/html:
+              schema: { type: string }
+        "404": { $ref: "./openapi.yaml#/components/responses/Error" }
+  /invoices/{id}/pdf:
+    parameters: [{ $ref: "./openapi.yaml#/components/parameters/Id" }]
+    get:
+      operationId: getInvoicePdf
+      tags: [invoices]
+      summary: The invoice as PDF (the file that is or was sent)
+      responses:
+        "200":
+          description: PDF
+          content:
+            application/pdf:
+              schema: { type: string, format: binary }
+        "404": { $ref: "./openapi.yaml#/components/responses/Error" }
+
+  # -------------------------------------------------------------- clients
+  /clients:
+    x-modifies: "openapi.yaml GET /clients (adds rules_missing; items are the new Client). POST is not used by the frontend."
+    get:
+      operationId: listClients
+      tags: [clients]
+      summary: List clients
+      parameters:
+        - $ref: "./openapi.yaml#/components/parameters/Q"
+        - name: rules_missing
+          in: query
+          description: "`true`: only clients whose rules were never configured."
+          schema: { type: boolean }
+        - $ref: "./openapi.yaml#/components/parameters/Limit"
+        - $ref: "./openapi.yaml#/components/parameters/Offset"
+      responses:
+        "200":
+          description: A page of clients
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ClientList" }
+        "400": { $ref: "./openapi.yaml#/components/responses/Error" }
+  /clients/{id}:
+    x-modifies: "openapi.yaml GET/PUT /clients/{id} (responses are the new Client; PUT body unchanged: ClientInput)"
+    parameters: [{ $ref: "./openapi.yaml#/components/parameters/Id" }]
+    get:
+      operationId: getClient
+      tags: [clients]
+      summary: Get a client
+      responses:
+        "200":
+          description: The client
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Client" }
+        "404": { $ref: "./openapi.yaml#/components/responses/Error" }
+
+  # ----------------------------------------------------------- placements
+  /placements:
+    x-modifies: "openapi.yaml GET /placements (items gain client_name, candidate_name, account_manager_name, role)"
+    get:
+      operationId: listPlacements
+      tags: [placements]
+      summary: List placements, with the names of what they reference
+      parameters:
+        - { name: client_id, in: query, schema: { type: string, format: uuid } }
+        - { name: candidate_id, in: query, schema: { type: string, format: uuid } }
+        - { name: active, in: query, schema: { type: boolean, default: false } }
+        - name: unbilled
+          in: query
+          description: "`true`: only placements whose start date has been reached and that are on no invoice yet (the success fees due but not invoiced)."
+          schema: { type: boolean, default: false }
+        - $ref: "./openapi.yaml#/components/parameters/Limit"
+        - $ref: "./openapi.yaml#/components/parameters/Offset"
+      responses:
+        "200":
+          description: A page of placements
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, total]
+                properties:
+                  items: { type: array, items: { $ref: "#/components/schemas/PlacementWithNames" } }
+                  total: { type: integer }
+        "400": { $ref: "./openapi.yaml#/components/responses/Error" }
+    post:
+      operationId: createPlacementWithRole
+      tags: [placements]
+      x-modifies: "openapi.yaml POST /placements (adds a required role; ral becomes required and must be greater than 0)"
+      summary: Create a placement by hand
+      description: |
+        Used only for special cases (placements normally come from imports).
+        A candidate may be placed at the same client several times, but each
+        placement needs a different role. `ral` is required and must be
+        greater than 0; `fee_percentage` defaults to the client's. A
+        duplicate role for the same candidate at the same client is
+        `409 duplicate` (trimmed, case-insensitive). Invalid references or
+        invalid ral/role/dates are `422` with field errors.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PlacementCreateInput" }
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PlacementWithNames" }
+        "400": { $ref: "./openapi.yaml#/components/responses/Error" }
+        "409": { $ref: "./openapi.yaml#/components/responses/Error" }
+        "422": { $ref: "./openapi.yaml#/components/responses/Error" }
+
+  # -------------------------------------------------------------- reports
+  /reports/subscriptions-due:
+    get:
+      operationId: listSubscriptionsDue
+      tags: [reports]
+      summary: Active subscriptions with no invoice charge for the period
+      description: Active subscriptions that have no invoice charge for that period.
+      parameters:
+        - name: period_start
+          in: query
+          description: "First day of the billing period (default: the first day of the current month)."
+          schema: { $ref: "./openapi.yaml#/components/schemas/Date" }
+        - $ref: "./openapi.yaml#/components/parameters/Limit"
+        - $ref: "./openapi.yaml#/components/parameters/Offset"
+      responses:
+        "200":
+          description: A page of subscriptions due in the period
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SubscriptionDueList" }
+        "400": { $ref: "./openapi.yaml#/components/responses/Error" }
+  /reports/chase-list:
+    get:
+      operationId: listChaseList
+      tags: [reports]
+      summary: Blocked invoices grouped by the account manager of their placements
+      description: Blocked invoices grouped by the account manager of their placements.
+      parameters:
+        - $ref: "./openapi.yaml#/components/parameters/Limit"
+        - $ref: "./openapi.yaml#/components/parameters/Offset"
+      responses:
+        "200":
+          description: A page of blocked invoices with their missing items
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ChaseList" }
+        "400": { $ref: "./openapi.yaml#/components/responses/Error" }
+
+  # ------------------------------------------------- import review (diff)
+  /imports/{id}/conflicts:
+    x-modifies: "openapi.yaml GET /imports/{id}/conflicts (adds ?client_id= and an `owner` on each conflict). PUT unchanged."
+    parameters: [{ $ref: "./openapi.yaml#/components/parameters/Id" }]
+    get:
+      operationId: listImportConflicts
+      tags: [import-review]
+      summary: "Review 3: conflicts, each naming what it is about"
+      description: |
+        As in `openapi.yaml`, plus `owner` on every conflict and a
+        `client_id` filter, so the diff can read "Mario Rossi @ Acme ·
+        start date" and offer bulk decisions per client. The frontend works
+        without them until the backend adds them (fallback: record seq and
+        sheet/row, names loaded on expand; bulk only per field across the
+        import).
+      parameters:
+        - { name: kind, in: query, schema: { $ref: "./openapi.yaml#/components/schemas/ConflictKind" } }
+        - { name: entity, in: query, schema: { $ref: "./openapi.yaml#/components/schemas/ConflictEntity" } }
+        - name: client_id
+          in: query
+          description: Only conflicts whose owner belongs to this client (`owner.client_id`; an existing client id or, for a client the import creates, its match id).
+          schema: { type: string, format: uuid }
+        - $ref: "./openapi.yaml#/components/parameters/Limit"
+        - $ref: "./openapi.yaml#/components/parameters/Offset"
+      responses:
+        "200":
+          description: A page of conflicts plus the summary
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, total, summary]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      allOf:
+                        - $ref: "./openapi.yaml#/components/schemas/Conflict"
+                        - type: object
+                          required: [owner]
+                          properties:
+                            owner: { $ref: "#/components/schemas/ConflictOwner" }
+                  total: { type: integer }
+                  summary: { $ref: "./openapi.yaml#/components/schemas/ConflictList/properties/summary" }
+        "400": { $ref: "./openapi.yaml#/components/responses/Error" }
+        "404": { $ref: "./openapi.yaml#/components/responses/Error" }
+
+  # -------------------------------------------------------- notifications
+  /notifications/read-all:
+    post:
+      operationId: markAllNotificationsRead
+      tags: [events]
+      summary: Mark every unread notification read (idempotent)
+      responses:
+        "204": { description: Marked }
+
+  # --------------------------------------------------------------- events
+  /events:
+    x-modifies: "openapi.yaml GET /events (adds ?last_event_id=, the `changed` event and new notification kinds; same for /events/jobs/{id})"
+    get:
+      operationId: streamEvents
+      tags: [events]
+      summary: Global event stream (SSE)
+      description: |
+        As in `openapi.yaml`, plus:
+        - `?last_event_id=<uuid>` does what the `Last-Event-ID` header does
+          (the header wins when both are present). A browser `EventSource`
+          cannot set the header on its first connection, so without this a
+          page load replays every stored notification.
+        - `event: changed`, no id, never replayed, `data:` a `ChangedEvent`:
+          a resource changed in the background (recalculated invoices, a
+          finished billing run…). Clients refetch what they show.
+        - New notification kinds (see `NotificationKind`), payloads in
+          `ClientsCreatedPayload`, `BillingRunPayload`, `InvoicePayload`.
+      parameters:
+        - { name: Last-Event-ID, in: header, schema: { type: string, format: uuid } }
+        - { name: last_event_id, in: query, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: SSE frames; data payloads in `SSEData`.
+          content:
+            text/event-stream:
+              schema: { type: string }
+
+components:
+  schemas:
+    # ------------------------------------------------------------ dashboard
+    Dashboard:
+      type: object
+      required: [imports_needs_action, imports_running, clients_rules_missing, invoices, last_billing_run]
+      properties:
+        imports_needs_action: { type: integer, description: "Imports in an awaiting_* status." }
+        imports_running: { type: integer }
+        imports_failed_recent:
+          type: integer
+          description: Imports failed in the last 7 days, plus imports in awaiting_commit with `error` set (failed commit).
+        clients_rules_missing: { type: integer }
+        invoices:
+          type: object
+          required: [blocked, ready_for_review, issued_unpaid, overdue, send_failed, unpaid_total, overdue_total]
+          properties:
+            blocked: { type: integer }
+            ready_for_review: { type: integer }
+            issued_unpaid: { type: integer }
+            overdue: { type: integer }
+            send_failed: { type: integer }
+            unpaid_total: { $ref: "./openapi.yaml#/components/schemas/Money" }
+            overdue_total: { $ref: "./openapi.yaml#/components/schemas/Money" }
+        last_billing_run:
+          oneOf: [{ $ref: "#/components/schemas/BillingRun" }, { type: "null" }]
+
+    # ------------------------------------------------------------- settings
+    Settings:
+      type: object
+      required: [agency_name, agency_email, agency_address, agency_vat_number, logo_data_url, updated_at]
+      properties:
+        agency_name: { type: [string, "null"] }
+        agency_email: { type: [string, "null"], format: email, description: "Where invoices are sent." }
+        agency_address: { type: [string, "null"] }
+        agency_vat_number: { type: [string, "null"] }
+        logo_data_url: { type: [string, "null"], description: "data:image/png|jpeg|svg+xml;base64,… (MVP storage)" }
+        updated_at: { type: [string, "null"], format: date-time }
+    SettingsInput:
+      type: object
+      additionalProperties: false
+      required: [agency_name, agency_email]
+      properties:
+        agency_name: { type: string, maxLength: 200 }
+        agency_email: { type: string, format: email, maxLength: 254 }
+        agency_address: { type: [string, "null"], maxLength: 1000 }
+        agency_vat_number: { type: [string, "null"], maxLength: 50 }
+        logo_data_url: { type: [string, "null"], maxLength: 1500000, description: "≤ ~1 MB image." }
+
+    # ---------------------------------------------------------------- rules
+    RuleType:
+      type: string
+      enum: [courtesy_copies, require_external_id, payment_terms, billing_date, require_po]
+    RulePhase:
+      type: string
+      description: |
+        When the block acts: `before_calculation` (decides when a charge is
+        due), `calculation` (sets computed values), `before_ready` (gates
+        blocked → ready_for_review), `on_send` (applies when sending).
+      enum: [before_calculation, calculation, before_ready, on_send]
+    RuleTypeInfo:
+      type: object
+      required: [type, label, description, phase, max_per_client]
+      properties:
+        type: { $ref: "#/components/schemas/RuleType" }
+        label: { type: string, example: "Payment terms" }
+        description: { type: string }
+        phase: { $ref: "#/components/schemas/RulePhase" }
+        max_per_client: { type: integer, description: "1 for every type except require_external_id (several ids possible)." }
+    Rule:
+      description: One block. `id` is stable across saves.
+      oneOf:
+        - $ref: "#/components/schemas/CourtesyCopiesRule"
+        - $ref: "#/components/schemas/RequireExternalIdRule"
+        - $ref: "#/components/schemas/PaymentTermsRule"
+        - $ref: "#/components/schemas/BillingDateRule"
+        - $ref: "#/components/schemas/RequirePoRule"
+      discriminator:
+        propertyName: type
+        mapping:
+          courtesy_copies: "#/components/schemas/CourtesyCopiesRule"
+          require_external_id: "#/components/schemas/RequireExternalIdRule"
+          payment_terms: "#/components/schemas/PaymentTermsRule"
+          billing_date: "#/components/schemas/BillingDateRule"
+          require_po: "#/components/schemas/RequirePoRule"
+    CourtesyCopiesRule:
+      type: object
+      required: [type, emails]
+      additionalProperties: false
+      properties:
+        id: { type: string, format: uuid, description: "Omit on create." }
+        type: { const: courtesy_copies }
+        emails:
+          type: array
+          minItems: 1
+          items: { type: string, format: email }
+    RequireExternalIdRule:
+      type: object
+      required: [type, key, label]
+      additionalProperties: false
+      properties:
+        id: { type: string, format: uuid }
+        type: { const: require_external_id }
+        key: { type: string, pattern: "^[a-z][a-z0-9_]{0,39}$", example: crm_id, description: "Stored in Invoice.fields[key]; usable in templates as fields.<key>." }
+        label: { type: string, maxLength: 100, example: "CRM id" }
+    PaymentTermsRule:
+      type: object
+      required: [type, days]
+      additionalProperties: false
+      properties:
+        id: { type: string, format: uuid }
+        type: { const: payment_terms }
+        days: { type: integer, enum: [28, 30, 31], description: "Due date = issue date + days." }
+    BillingDateRule:
+      type: object
+      required: [type, anchor, offset_days]
+      additionalProperties: false
+      properties:
+        id: { type: string, format: uuid }
+        type: { const: billing_date }
+        anchor:
+          type: string
+          enum: [start_date, signed_at]
+          description: The placement date the fee's billing date is computed from (default without this block is start_date + 0).
+        offset_days: { type: integer, minimum: -365, maximum: 365 }
+    RequirePoRule:
+      type: object
+      required: [type]
+      additionalProperties: false
+      properties:
+        id: { type: string, format: uuid }
+        type: { const: require_po }
+    RuleSet:
+      type: object
+      required: [client_id, configured, template_id, rules, updated_at]
+      properties:
+        client_id: { type: string, format: uuid }
+        configured: { type: boolean, description: "False until the first save." }
+        template_id: { type: [string, "null"], format: uuid, description: "Null means the default template." }
+        rules:
+          type: array
+          items: { $ref: "#/components/schemas/Rule" }
+        updated_at: { type: [string, "null"], format: date-time }
+    RuleSetInput:
+      type: object
+      required: [rules]
+      additionalProperties: false
+      properties:
+        template_id: { type: [string, "null"], format: uuid }
+        rules:
+          type: array
+          items: { $ref: "#/components/schemas/Rule" }
+    RuleCheck:
+      type: object
+      required: [rule_id, type, passed, message]
+      properties:
+        rule_id: { type: [string, "null"], format: uuid, description: "Null for the built-in 'client configured' check." }
+        type:
+          oneOf:
+            - $ref: "#/components/schemas/RuleType"
+            - { type: string, const: client_configured }
+        passed: { type: boolean }
+        message: { type: string, example: "Billing date 2026-03-16 (start 2026-03-01 + 15 days) reached" }
+
+    # ------------------------------------------------------------ templates
+    TemplateField:
+      type: object
+      required: [key, label, input, required]
+      additionalProperties: false
+      properties:
+        key: { type: string, pattern: "^[a-z][a-z0-9_]{0,39}$" }
+        label: { type: string, maxLength: 100 }
+        input: { $ref: "#/components/schemas/InputKind" }
+        required: { type: boolean, description: "Empty on an invoice → an invoice_field missing item." }
+    InvoiceTemplate:
+      type: object
+      required: [id, name, body_html, fields, is_default, clients_count, created_at, updated_at]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        body_html:
+          type: string
+          description: |
+            HTML with markers: `<span data-field="client.name"></span>` for a
+            catalogue field, `<span data-field="fields.crm_id"></span>` for a
+            custom field or external id, `<div data-block="charges"></div>`
+            for the charges table. Images may be data URLs; `{{logo}}` is the
+            agency logo field `agency.logo`.
+        fields:
+          type: array
+          items: { $ref: "#/components/schemas/TemplateField" }
+        is_default: { type: boolean }
+        clients_count: { type: integer }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    InvoiceTemplateInput:
+      type: object
+      required: [name, body_html, fields]
+      additionalProperties: false
+      properties:
+        name: { type: string, maxLength: 200 }
+        body_html: { type: string, maxLength: 2000000 }
+        fields:
+          type: array
+          items: { $ref: "#/components/schemas/TemplateField" }
+        is_default: { type: boolean }
+    InvoiceTemplateList:
+      type: object
+      required: [items, total]
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/InvoiceTemplate" } }
+        total: { type: integer }
+    CatalogField:
+      type: object
+      required: [key, label, group, kind, sample]
+      properties:
+        key: { type: string, example: client.name }
+        label: { type: string, example: "Client name" }
+        group: { type: string, enum: [agency, client, invoice, placement, candidate, subscription] }
+        kind: { type: string, enum: [field, block], description: "`block` is inserted as a div (charges table)." }
+        sample: { type: string, description: "Sample value for the local preview." }
+
+    # --------------------------------------------------------- billing runs
+    BillingRun:
+      type: object
+      required: [id, trigger, status, import_job_id, counts, error, started_at, finished_at, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        trigger: { type: string, enum: [manual, import_commit, schedule] }
+        status: { type: string, enum: [queued, running, completed, failed] }
+        import_job_id: { type: [string, "null"], format: uuid }
+        counts: { $ref: "#/components/schemas/BillingRunCounts" }
+        error: { type: [string, "null"] }
+        started_at: { type: [string, "null"], format: date-time }
+        finished_at: { type: [string, "null"], format: date-time }
+        created_at: { type: string, format: date-time }
+    BillingRunCounts:
+      type: object
+      required: [created, recalculated, unchanged, blocked, ready_for_review]
+      properties:
+        created: { type: integer }
+        recalculated: { type: integer }
+        unchanged: { type: integer }
+        blocked: { type: integer, description: "Open invoices blocked after the run." }
+        ready_for_review: { type: integer }
+    BillingRunList:
+      type: object
+      required: [items, total]
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/BillingRun" } }
+        total: { type: integer }
+
+    # ------------------------------------------------------------- invoices
+    InvoiceStatus:
+      x-modifies: "openapi.yaml InvoiceStatus (adds paid)"
+      type: string
+      enum: [blocked, ready_for_review, issued, paid]
+    InputKind:
+      type: string
+      enum: [text, money, percent, date, email, int]
+    MissingItem:
+      type: object
+      required: [key, kind, label, input, source, rule_id, current_value]
+      properties:
+        key:
+          type: string
+          description: |
+            Stable id used by `POST /fill`: `<entity>:<id>:<field>` for an
+            owned field (e.g. `placement:0193…:ral`), `fields.<key>` for an
+            invoice field, `client:<id>:rules` / `client:<id>:template` /
+            `invoice:po_number` for the rest.
+        kind: { type: string, enum: [owned_field, invoice_field, client_setup] }
+        label: { type: string, example: "RAL · Mario Rossi" }
+        input:
+          oneOf:
+            - $ref: "#/components/schemas/InputKind"
+            - { type: "null" }
+          description: Null for `client_setup` (not fillable here; link to the client's rules).
+        source:
+          description: The record an owned field is written to.
+          oneOf:
+            - type: "null"
+            - type: object
+              required: [entity, id, field]
+              properties:
+                entity: { type: string, enum: [placement, client, candidate, subscription] }
+                id: { type: string, format: uuid }
+                field: { type: string, example: ral }
+        rule_id: { type: [string, "null"], format: uuid, description: "The block that requires it, if any." }
+        current_value: { type: [string, "null"] }
+    CalculationExplanation:
+      type: object
+      required: [base, percentage, text]
+      properties:
+        base: { oneOf: [{ $ref: "./openapi.yaml#/components/schemas/Money" }, { type: "null" }] }
+        percentage: { oneOf: [{ $ref: "./openapi.yaml#/components/schemas/Percent" }, { type: "null" }] }
+        text: { type: string, example: "RAL 35000.00 × 15.00% = 5250.00" }
+    InvoiceCharge:
+      x-modifies: "openapi.yaml InvoiceCharge (adds source, calculation, overridden, audit_reason)"
+      type: object
+      required: [id, invoice_id, placement_id, subscription_id, source, description, amount, calculation, overridden, audit_reason, created_at, updated_at]
+      properties:
+        id: { type: string, format: uuid }
+        invoice_id: { type: string, format: uuid }
+        placement_id: { type: [string, "null"], format: uuid }
+        subscription_id: { type: [string, "null"], format: uuid }
+        source: { type: string, enum: [placement, subscription, manual] }
+        description: { type: string }
+        amount:
+          description: Null while it cannot be computed (e.g. RAL unknown); the invoice is then blocked.
+          oneOf: [{ $ref: "./openapi.yaml#/components/schemas/Money" }, { type: "null" }]
+        calculation:
+          oneOf: [{ $ref: "#/components/schemas/CalculationExplanation" }, { type: "null" }]
+        overridden: { type: boolean }
+        audit_reason: { type: [string, "null"] }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    ChargeInput:
+      type: object
+      required: [description, amount, audit_reason]
+      additionalProperties: false
+      properties:
+        description: { type: string, maxLength: 500 }
+        amount: { $ref: "./openapi.yaml#/components/schemas/MoneyInput" }
+        audit_reason: { type: string, minLength: 1, maxLength: 1000 }
+    Delivery:
+      type: object
+      required: [status, to, cc, attempted_at, sent_at, error]
+      properties:
+        status: { type: string, enum: [not_sent, queued, sent, failed] }
+        to: { type: [string, "null"], format: email, description: "The agency email used (or to be used)." }
+        cc: { type: array, items: { type: string, format: email } }
+        attempted_at: { type: [string, "null"], format: date-time }
+        sent_at: { type: [string, "null"], format: date-time }
+        error: { type: [string, "null"] }
+    Invoice:
+      x-modifies: "openapi.yaml Invoice (missing_fields replaced by missing; adds the fields below)"
+      type: object
+      required: [id, client_id, client_name, number, kind, status, billing_date, due_date, period_start, period_end, po_number, template_id, fields, missing, rule_checks, delivery, issued_at, paid_at, overdue, notes, audit_reason, import_job_id, billing_run_id, total, calculated_at, created_at, updated_at]
+      properties:
+        id: { type: string, format: uuid }
+        client_id: { type: string, format: uuid }
+        client_name: { type: string }
+        number: { type: [string, "null"], description: "Assigned on send." }
+        kind: { type: string, enum: [subscription, placement, both, manual] }
+        status: { $ref: "#/components/schemas/InvoiceStatus" }
+        billing_date:
+          description: When the charges became billable (billing_date rule, else placement start date / period start).
+          oneOf: [{ $ref: "./openapi.yaml#/components/schemas/Date" }, { type: "null" }]
+        due_date:
+          description: Issue date + payment terms; before sending, the projected due date if sent today; null without a payment_terms block.
+          oneOf: [{ $ref: "./openapi.yaml#/components/schemas/Date" }, { type: "null" }]
+        period_start: { oneOf: [{ $ref: "./openapi.yaml#/components/schemas/Date" }, { type: "null" }] }
+        period_end: { oneOf: [{ $ref: "./openapi.yaml#/components/schemas/Date" }, { type: "null" }] }
+        po_number: { type: [string, "null"] }
+        template_id: { type: [string, "null"], format: uuid, description: "The template it renders with (the client's, else the default)." }
+        fields:
+          type: object
+          description: Values of invoice_field items (dynamic data), keyed by field key.
+          additionalProperties: { type: string }
+          example: { crm_id: "CRM-20931" }
+        missing:
+          type: array
+          description: What blocks the invoice; empty when nothing does.
+          items: { $ref: "#/components/schemas/MissingItem" }
+        rule_checks:
+          type: array
+          description: One per client rule block, plus `client_configured`.
+          items: { $ref: "#/components/schemas/RuleCheck" }
+        delivery: { $ref: "#/components/schemas/Delivery" }
+        issued_at: { type: [string, "null"], format: date-time }
+        paid_at: { oneOf: [{ $ref: "./openapi.yaml#/components/schemas/Date" }, { type: "null" }] }
+        overdue: { type: boolean, description: "Computed by the backend: issued (not paid) and due_date before today." }
+        notes: { type: [string, "null"] }
+        audit_reason: { type: [string, "null"] }
+        import_job_id: { type: [string, "null"], format: uuid }
+        billing_run_id: { type: [string, "null"], format: uuid, description: "The run that last calculated it." }
+        total:
+          description: Sum of the known charge amounts.
+          $ref: "./openapi.yaml#/components/schemas/Money"
+        calculated_at: { type: [string, "null"], format: date-time }
+        charges:
+          type: array
+          description: Only on single-invoice responses.
+          items: { $ref: "#/components/schemas/InvoiceCharge" }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    InvoiceList:
+      type: object
+      required: [items, total]
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/Invoice" } }
+        total: { type: integer }
+    InvoiceCreateInput:
+      type: object
+      required: [client_id]
+      additionalProperties: false
+      properties:
+        client_id: { type: string, format: uuid }
+        billing_date: { oneOf: [{ $ref: "./openapi.yaml#/components/schemas/Date" }, { type: "null" }] }
+        placement_ids:
+          type: array
+          description: The candidates to bill, one `placement` charge each.
+          items: { type: string, format: uuid }
+        include_subscription:
+          type: boolean
+          description: "`true`: add the client's `active` subscription as a `subscription` charge."
+    InvoicePlacementsInput:
+      type: object
+      required: [placement_ids]
+      additionalProperties: false
+      properties:
+        placement_ids:
+          type: array
+          minItems: 1
+          items: { type: string, format: uuid }
+
+    # -------------------------------------------------------------- clients
+    Client:
+      x-modifies: "openapi.yaml Client (adds rules_configured, template_id, created_by_import_id)"
+      type: object
+      required: [id, name, fee_percentage, billing_config, rules_configured, template_id, created_by_import_id, created_at, updated_at]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        fee_percentage: { $ref: "./openapi.yaml#/components/schemas/Percent" }
+        billing_config:
+          description: Kept for the import pipeline; mirrored to/from the courtesy_copies and require_po blocks by the backend. The frontend does not edit it.
+          $ref: "./openapi.yaml#/components/schemas/BillingConfig"
+        rules_configured: { type: boolean }
+        template_id: { type: [string, "null"], format: uuid }
+        created_by_import_id: { type: [string, "null"], format: uuid }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    ClientList:
+      type: object
+      required: [items, total]
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/Client" } }
+        total: { type: integer }
+
+    PlacementWithNames:
+      allOf:
+        - $ref: "./openapi.yaml#/components/schemas/Placement"
+        - type: object
+          required: [client_name, candidate_name, account_manager_name, role]
+          properties:
+            client_name: { type: string }
+            candidate_name: { type: string, description: "first_name last_name" }
+            account_manager_name: { type: string }
+            role:
+              type: [string, "null"]
+              description: "What the candidate does in this placement; null on placements created before roles existed"
+    PlacementCreateInput:
+      type: object
+      additionalProperties: false
+      required: [client_id, candidate_id, account_manager_id, role, signed_at, ral]
+      properties:
+        client_id: { type: string, format: uuid }
+        candidate_id: { type: string, format: uuid }
+        account_manager_id: { type: string, format: uuid }
+        role: { type: string, minLength: 1, maxLength: 200 }
+        signed_at: { $ref: "./openapi.yaml#/components/schemas/Date" }
+        start_date: { oneOf: [{ $ref: "./openapi.yaml#/components/schemas/Date" }, { type: "null" }] }
+        end_date:
+          oneOf: [{ $ref: "./openapi.yaml#/components/schemas/Date" }, { type: "null" }]
+          description: "Not before start_date."
+        ral:
+          description: Required and greater than 0.
+          allOf:
+            - $ref: "./openapi.yaml#/components/schemas/MoneyInput"
+        fee_percentage:
+          oneOf: [{ $ref: "./openapi.yaml#/components/schemas/PercentInput" }, { type: "null" }]
+          description: Omitted on create, copied from the client.
+    SubscriptionDue:
+      type: object
+      required: [subscription_id, client_id, client_name, amount, renewal_day, period_start]
+      properties:
+        subscription_id: { type: string, format: uuid }
+        client_id: { type: string, format: uuid }
+        client_name: { type: string }
+        amount: { $ref: "./openapi.yaml#/components/schemas/Money" }
+        renewal_day: { type: integer }
+        period_start: { $ref: "./openapi.yaml#/components/schemas/Date" }
+    SubscriptionDueList:
+      type: object
+      required: [items, total]
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/SubscriptionDue" } }
+        total: { type: integer }
+    ChaseItem:
+      type: object
+      required: [account_manager_id, account_manager_name, invoice_id, client_id, client_name, missing]
+      properties:
+        account_manager_id: { type: [string, "null"], format: uuid }
+        account_manager_name:
+          type: string
+          description: "The account manager's name, or \"No account manager\" when null."
+        invoice_id: { type: string, format: uuid }
+        client_id: { type: string, format: uuid }
+        client_name: { type: string }
+        missing:
+          type: array
+          description: "The labels of the invoice's missing items."
+          items: { type: string }
+    ChaseList:
+      type: object
+      required: [items, total]
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/ChaseItem" } }
+        total: { type: integer }
+    ConflictOwner:
+      description: What a conflict is about, in names (from the matches, so it also works for entities the import will create).
+      type: object
+      required: [label, client_id, client_name, candidate_name, signed_at, started_at]
+      properties:
+        label: { type: string, example: "Mario Rossi @ Acme S.p.A. · signed 2026-03" }
+        client_id: { type: [string, "null"], format: uuid, description: "The existing client, else the client match id; null for candidate/account manager conflicts." }
+        client_name: { type: [string, "null"] }
+        candidate_name: { type: [string, "null"] }
+        signed_at: { oneOf: [{ $ref: "./openapi.yaml#/components/schemas/Date" }, { type: "null" }], description: "Placement records." }
+        started_at: { oneOf: [{ $ref: "./openapi.yaml#/components/schemas/Date" }, { type: "null" }], description: "Subscription records." }
+    InUseDetail:
+      description: |
+        `details` of a `409 in_use` on any DELETE (modifies the error
+        contract of openapi.yaml, which sends no details today): what still
+        references the record, one entry per referencing resource.
+      type: object
+      required: [resource, count]
+      properties:
+        resource: { type: string, enum: [placements, subscriptions, invoices, invoice_charges, clients] }
+        count: { type: integer }
+
+    # --------------------------------------------------------------- events
+    NotificationKind:
+      x-modifies: "openapi.yaml NotificationKind (adds the last five)"
+      type: string
+      enum: [review_ready, matches_ready, conflicts_ready, completed, failed,
+        commit_failed, duplicate_upload, gyver_stage,
+        clients_created, billing_run_completed, billing_run_failed,
+        invoice_sent, invoice_send_failed]
+    ClientsCreatedPayload:
+      description: "`clients_created`: one per import commit that created clients (also in that import's /events/jobs/{id} stream)."
+      type: object
+      required: [import_job_id, client_ids, count]
+      properties:
+        import_job_id: { type: string, format: uuid }
+        client_ids: { type: array, items: { type: string, format: uuid } }
+        count: { type: integer }
+    BillingRunPayload:
+      description: "`billing_run_completed` / `billing_run_failed`."
+      type: object
+      required: [billing_run_id, trigger, counts, error]
+      properties:
+        billing_run_id: { type: string, format: uuid }
+        trigger: { type: string, enum: [manual, import_commit, schedule] }
+        counts: { $ref: "#/components/schemas/BillingRunCounts" }
+        error: { type: [string, "null"] }
+    InvoicePayload:
+      description: "`invoice_sent` / `invoice_send_failed`."
+      type: object
+      required: [invoice_id, client_id, client_name, number, error]
+      properties:
+        invoice_id: { type: string, format: uuid }
+        client_id: { type: string, format: uuid }
+        client_name: { type: string }
+        number: { type: [string, "null"] }
+        error: { type: [string, "null"] }
+    ChangedEvent:
+      description: "Data of `event: changed` (transient, never stored or replayed)."
+      type: object
+      required: [resource]
+      properties:
+        resource: { type: string, enum: [invoices, clients, dashboard, billing_runs, templates] }
+        ids:
+          type: array
+          description: The changed records; absent means "possibly many, refetch lists".
+          items: { type: string, format: uuid }
+    SSEData:
+      x-modifies: "openapi.yaml SSEData (adds ChangedEvent)"
+      oneOf:
+        - $ref: "./openapi.yaml#/components/schemas/Notification"
+        - $ref: "./openapi.yaml#/components/schemas/ProgressEvent"
+        - $ref: "#/components/schemas/ChangedEvent"

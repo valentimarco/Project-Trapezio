@@ -337,9 +337,17 @@ func TestSSE_JobStreamFiltered(t *testing.T) {
 
 func connectPath(t *testing.T, srv *httptest.Server, path string) *sseClient {
 	t.Helper()
+	return connectPathWithHeader(t, srv, path, "")
+}
+
+func connectPathWithHeader(t *testing.T, srv *httptest.Server, path, lastEventID string) *sseClient {
+	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	req, _ := http.NewRequestWithContext(ctx, "GET", srv.URL+path, nil)
+	if lastEventID != "" {
+		req.Header.Set("Last-Event-ID", lastEventID)
+	}
 	resp, err := srv.Client().Do(req)
 	if err != nil {
 		t.Fatal(err)
@@ -347,4 +355,124 @@ func connectPath(t *testing.T, srv *httptest.Server, path string) *sseClient {
 	c := &sseClient{frames: make(chan sseFrame, 100)}
 	go readFrames(resp, c)
 	return c
+}
+
+func TestMarkAllRead(t *testing.T) {
+	d := newDB(t)
+	a := notify(t, d, "a")
+	b := notify(t, d, "b")
+	srv := startServer(t, d)
+
+	if code := post(t, srv.URL+"/notifications/read-all"); code != 204 {
+		t.Fatalf("read-all status %d", code)
+	}
+	if l := getList(t, srv, "?unread=true"); l.Total != 0 || len(l.Items) != 0 {
+		t.Fatalf("unread after read-all: %+v", l)
+	}
+	all := getList(t, srv, "")
+	if all.Total != 2 || all.Items[0].ReadAt == nil || all.Items[1].ReadAt == nil {
+		t.Fatalf("all after read-all: %+v", all)
+	}
+	if code := post(t, srv.URL+"/notifications/read-all"); code != 204 {
+		t.Fatalf("idempotent read-all status %d", code)
+	}
+	_ = a
+	_ = b
+	c := notify(t, d, "c")
+	l := getList(t, srv, "?unread=true")
+	if l.Total != 1 || len(l.Items) != 1 || l.Items[0].ID != c.String() {
+		t.Fatalf("new notification after read-all: %+v", l)
+	}
+}
+
+func TestSSE_LastEventIDQueryParameter(t *testing.T) {
+	d := newDB(t)
+	a := notify(t, d, "a")
+	b := notify(t, d, "b")
+	c := notify(t, d, "c")
+	srv := startServer(t, d)
+
+	// The query parameter replays everything after a, like the header.
+	cl := connectPath(t, srv, "/events?last_event_id="+a.String())
+	if f := cl.next(t); f.id != b.String() {
+		t.Fatalf("query replay first: %+v, want %s", f, b)
+	}
+	if f := cl.next(t); f.id != c.String() {
+		t.Fatalf("query replay second: %+v, want %s", f, c)
+	}
+	// The header wins when both are present.
+	cl = connectPathWithHeader(t, srv, "/events?last_event_id="+b.String(), a.String())
+	if f := cl.next(t); f.id != b.String() {
+		t.Fatalf("header should win: %+v, want replay from %s", f, b)
+	}
+	if f := cl.next(t); f.id != c.String() {
+		t.Fatalf("header replay second: %+v, want %s", f, c)
+	}
+}
+
+func TestSSE_JobLastEventIDQueryParameter(t *testing.T) {
+	d := newDB(t)
+	ctx := context.Background()
+	var jobID string
+	if err := d.SQL.QueryRow(`INSERT INTO import_jobs (file_name, file_ext, file_size, upload_id, storage_key, status)
+		VALUES ('a.xlsx','xlsx',1,'upq','k','profiling') RETURNING id::text`).Scan(&jobID); err != nil {
+		t.Fatal(err)
+	}
+	job := uuid.MustParse(jobID)
+	var first uuid.UUID
+	for i := 0; i < 2; i++ {
+		if err := d.WithTx(ctx, func(tx *db.Tx) error {
+			id, err := events.Notify(ctx, tx, events.Notification{
+				Kind: events.KindStage, ImportJobID: &job,
+				Payload: map[string]any{"import_job_id": job.String()},
+			})
+			if i == 0 {
+				first = id
+			}
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	srv := startServer(t, d)
+	cl := connectPath(t, srv, "/events/jobs/"+jobID+"?last_event_id="+first.String())
+	if f := cl.next(t); f.event != "notification" || f.id == first.String() || f.id == "" {
+		t.Fatalf("job query replay: %+v", f)
+	}
+}
+
+func TestChanged_TransientNotReplayed(t *testing.T) {
+	d := newDB(t)
+	ch := startHub(t, d)
+	invoiceID := uuid.New()
+	ctx := context.Background()
+	if err := events.PublishChanged(ctx, d.X, events.ResourceInvoices, invoiceID); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case ev := <-ch:
+		if ev.Kind != events.KindChanged || ev.ID != "" {
+			t.Fatalf("changed event = %+v", ev)
+		}
+		var p events.ChangedEvent
+		if err := json.Unmarshal(ev.Data, &p); err != nil {
+			t.Fatal(err)
+		}
+		if p.Resource != events.ResourceInvoices || len(p.IDs) != 1 || p.IDs[0] != invoiceID.String() {
+			t.Fatalf("changed payload = %+v", p)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("no changed event")
+	}
+	var stored int
+	if err := d.SQL.QueryRow(`SELECT count(*) FROM notifications`).Scan(&stored); err != nil || stored != 0 {
+		t.Fatalf("notifications stored = %d (%v), want 0", stored, err)
+	}
+	replay, err := events.Since(ctx, d, nil)
+	if err != nil || len(replay) != 0 {
+		t.Fatalf("Since = %v (%v), want none", replay, err)
+	}
+	srv := startServer(t, d)
+	cl := connectPath(t, srv, "/events")
+	cl.expectNone(t)
 }

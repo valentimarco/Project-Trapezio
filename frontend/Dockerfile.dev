@@ -1,0 +1,21 @@
+# syntax=docker/dockerfile:1
+
+# Dev image: Nuxt dev server with hot reload. The source tree is bind-mounted
+# over /app by compose, so only the dependencies live in the image; they are
+# kept in a volume on /app/node_modules (see compose.yaml, `frontend-dev`).
+FROM oven/bun:1
+WORKDIR /app
+RUN chown bun:bun /app
+
+# `bun` is uid 1000. Compose runs the container as the host user instead, so
+# files written into the mounted tree (.nuxt, bun.lock) are not root-owned.
+USER bun
+ENV HOME=/home/bun
+
+COPY --chown=bun:bun package.json bun.lock ./
+RUN bun install --frozen-lockfile
+
+EXPOSE 3000
+
+# `bun install` first so a changed package.json is picked up without a rebuild.
+CMD ["sh", "-c", "bun install && bun run dev --host 0.0.0.0 --port 3000"]

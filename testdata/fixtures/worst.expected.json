@@ -19,7 +19,7 @@
         "N. fattura": "invoice.number",
         "Note": "extra",
         "RAL": "placement.ral",
-        "Ruolo": "candidate.role"
+        "Ruolo": "candidate.main_role"
       }
     },
     {
@@ -73,7 +73,7 @@
         "Note": "extra",
         "PO": "extra",
         "Referente": "account_manager.name",
-        "Role": "candidate.role",
+        "Role": "candidate.main_role",
         "Società": "client.name",
         "Start": "placement.start_date",
         "Stipendio": "placement.ral"

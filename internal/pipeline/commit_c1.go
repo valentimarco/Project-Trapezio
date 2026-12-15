@@ -47,8 +47,8 @@ type badMatch struct {
 
 // recheckSQL finds the offending create matches (matched_id IS NULL):
 // missing required attributes (clients need a fee percentage, candidates both
-// names; the account manager's name is its source display) or an exact
-// normalized match that now exists.
+// names and a main role; the account manager's name is its source display) or
+// an exact normalized match that now exists.
 const recheckSQL = `
 SELECT m.id, 'the client fee percentage is missing' AS reason,
 	NULL::uuid AS found_id, NULL::text AS found_name
@@ -57,12 +57,13 @@ WHERE m.import_job_id = {:job}::uuid AND m.entity = 'client'
   AND m.decision = 'create' AND m.matched_id IS NULL
   AND coalesce(m.attributes->>'fee_percentage', '') = ''
 UNION ALL
-SELECT m.id, 'the candidate first/last name is missing', NULL, NULL
+SELECT m.id, 'the candidate first/last name or main role is missing', NULL, NULL
 FROM import_matches m
 WHERE m.import_job_id = {:job}::uuid AND m.entity = 'candidate'
   AND m.decision = 'create' AND m.matched_id IS NULL
   AND (coalesce(m.attributes->>'first_name', '') = ''
-	OR coalesce(m.attributes->>'last_name', '') = '')
+	OR coalesce(m.attributes->>'last_name', '') = ''
+	OR coalesce(m.attributes->>'main_role', '') = '')
 UNION ALL
 SELECT m.id, 'an identical client already exists', c.id, c.name
 FROM import_matches m
@@ -239,18 +240,18 @@ const createCandidatesSQL = `WITH batch AS (
 	SELECT id AS match_id,
 		attributes->>'first_name' AS first, attributes->>'last_name' AS last,
 		attributes->>'birth_date' AS birth, attributes->>'nationality' AS nationality,
-		attributes->>'role' AS role
+		attributes->>'main_role' AS main_role
 	FROM import_matches
 	WHERE import_job_id = {:job}::uuid AND entity = 'candidate'
 	  AND decision = 'create' AND matched_id IS NULL
 	  AND (CASE WHEN {:redo}::bool THEN id = ANY({:ids}::uuid[]) ELSE id > {:last}::uuid END)
 	ORDER BY id LIMIT {:limit}
 ), pairs AS (
-	SELECT match_id, uuidv7() AS entity_id, first, last, birth, nationality, role FROM batch
+	SELECT match_id, uuidv7() AS entity_id, first, last, birth, nationality, main_role FROM batch
 ), ins AS (
-	INSERT INTO candidates (id, first_name, last_name, birth_date, nationality, role)
+	INSERT INTO candidates (id, first_name, last_name, birth_date, nationality, main_role)
 	SELECT entity_id, first, last, nullif(birth, '')::date,
-		nullif(nationality, ''), nullif(role, '')
+		nullif(nationality, ''), nullif(main_role, '')
 	FROM pairs
 ), upd AS (
 	UPDATE import_matches m SET matched_id = p.entity_id
@@ -588,11 +589,11 @@ const applyCandidatesSelect = `WITH batch AS (
 	  AND (
 		(m.attributes ? 'birth_date' AND m.expected->>'candidate.birth_date' IS NULL)
 		OR (m.attributes ? 'nationality' AND m.expected->>'candidate.nationality' IS NULL)
-		OR (m.attributes ? 'role' AND m.expected->>'candidate.role' IS NULL)
+		OR (m.attributes ? 'main_role' AND m.expected->>'candidate.main_role' IS NULL)
 		OR EXISTS (SELECT 1 FROM import_conflicts c
 			WHERE c.import_match_id = m.id AND c.kind = 'db_vs_file'
 			AND c.decision = 'take_file'
-			AND c.field IN ('candidate.birth_date', 'candidate.nationality', 'candidate.role',
+			AND c.field IN ('candidate.birth_date', 'candidate.nationality', 'candidate.main_role',
 				'candidate.name'))
 	  )
 	ORDER BY m.id LIMIT {:limit}
@@ -601,7 +602,7 @@ const applyCandidatesSelect = `WITH batch AS (
 		jsonb_build_object(
 			'candidate.birth_date', c.birth_date::text,
 			'candidate.nationality', c.nationality,
-			'candidate.role', c.role,
+			'candidate.main_role', c.main_role,
 			'candidate.name', jsonb_build_object('first_name', c.first_name,
 				'last_name', c.last_name)::text) AS snap
 	FROM batch b
@@ -622,7 +623,7 @@ const applyCandidatesSelect = `WITH batch AS (
 			AND c.decision = 'take_file' AND c.field = 'candidate.nationality') AS tf_nat,
 		EXISTS (SELECT 1 FROM import_conflicts c
 			WHERE c.import_match_id = l.match_id AND c.kind = 'db_vs_file'
-			AND c.decision = 'take_file' AND c.field = 'candidate.role') AS tf_role,
+			AND c.decision = 'take_file' AND c.field = 'candidate.main_role') AS tf_role,
 		EXISTS (SELECT 1 FROM import_conflicts c
 			WHERE c.import_match_id = l.match_id AND c.kind = 'db_vs_file'
 			AND c.decision = 'take_file' AND c.field = 'candidate.name') AS tf_name
@@ -638,8 +639,8 @@ const applyCandidatesSelect = `WITH batch AS (
 		nationality = CASE WHEN (g.attributes ? 'nationality' AND c.nationality IS NULL)
 			OR g.tf_nat
 			THEN nullif(g.attributes->>'nationality', '') ELSE c.nationality END,
-		role = CASE WHEN (g.attributes ? 'role' AND c.role IS NULL) OR g.tf_role
-			THEN nullif(g.attributes->>'role', '') ELSE c.role END
+		main_role = CASE WHEN (g.attributes ? 'main_role' AND c.main_role IS NULL) OR g.tf_role
+			THEN nullif(g.attributes->>'main_role', '') ELSE c.main_role END
 	FROM good g
 	WHERE c.id = g.matched_id
 	RETURNING 1

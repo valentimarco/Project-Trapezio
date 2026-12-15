@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 
 	"gyver/internal/apperr"
@@ -21,11 +22,16 @@ func registerBilling(e *echo.Echo, d *db.DB) {
 	registerInvoices(e, d)
 }
 
-// mapBillingErr is mapWriteErr plus the repository's missing-reference error.
+// mapBillingErr is mapWriteErr plus the repository's missing-reference error
+// and the placement role duplicate error/unique-index fallback.
 func mapBillingErr(err error) error {
 	var re *repository.RefError
 	if errors.As(err, &re) {
 		return refError(re.Field)
+	}
+	if errors.Is(err, repository.ErrDuplicateRole) ||
+		db.IsUnique(err, "placements_client_candidate_role_uniq") {
+		return apperr.Conflict("duplicate", "This candidate already has this role at this client")
 	}
 	return mapWriteErr(err)
 }
@@ -53,6 +59,26 @@ func uuidQuery(c *echo.Context, name string) (*uuid.UUID, error) {
 	return &id, nil
 }
 
+// boolQuery parses an optional true/false query parameter (400 if malformed).
+func boolQuery(c *echo.Context, name string) (*bool, error) {
+	switch s := c.QueryParam(name); s {
+	case "":
+		return nil, nil
+	case "true":
+		v := true
+		return &v, nil
+	case "false":
+		v := false
+		return &v, nil
+	default:
+		return nil, apperr.BadRequest(name + " must be true or false")
+	}
+}
+
+type fillInput struct {
+	Values []repository.FillValue `json:"values"`
+}
+
 func registerPlacements(e *echo.Echo, d *db.DB) {
 	r := repository.Placements{}
 	e.GET("/placements", func(c *echo.Context) error {
@@ -74,6 +100,13 @@ func registerPlacements(e *echo.Echo, d *db.DB) {
 		default:
 			return apperr.BadRequest("active must be true or false")
 		}
+		switch c.QueryParam("unbilled") {
+		case "", "false":
+		case "true":
+			f.Unbilled = true
+		default:
+			return apperr.BadRequest("unbilled must be true or false")
+		}
 		out, err := r.List(c.Request().Context(), d.X, f, page)
 		if err != nil {
 			return mapErr(err)
@@ -91,15 +124,30 @@ func registerPlacements(e *echo.Echo, d *db.DB) {
 		}
 		return c.JSON(http.StatusOK, m)
 	})
-	bind := func(c *echo.Context) (repository.PlacementInput, error) {
+	bind := func(c *echo.Context, create bool) (repository.PlacementInput, error) {
 		in, err := bindInput[repository.PlacementInput](c)
+		if err == nil && in.Role != nil && *in.Role == "" {
+			err = fieldError("role", "min", "must not be blank")
+		}
+		if err == nil && create {
+			var ferrs []validate.FieldError
+			if in.Role == nil {
+				ferrs = append(ferrs, validate.FieldError{Field: "role", Rule: "required", Message: "is required"})
+			}
+			if in.RAL == nil {
+				ferrs = append(ferrs, validate.FieldError{Field: "ral", Rule: "required", Message: "is required"})
+			}
+			if len(ferrs) > 0 {
+				err = apperr.Validation(ferrs)
+			}
+		}
 		if err == nil && !in.DateOrderOK() {
 			err = fieldError("end_date", "gtefield", "must not be before start_date")
 		}
 		return in, err
 	}
 	e.POST("/placements", func(c *echo.Context) error {
-		in, err := bind(c)
+		in, err := bind(c, true)
 		if err != nil {
 			return err
 		}
@@ -119,7 +167,7 @@ func registerPlacements(e *echo.Echo, d *db.DB) {
 		if err != nil {
 			return err
 		}
-		in, err := bind(c)
+		in, err := bind(c, false)
 		if err != nil {
 			return err
 		}
@@ -221,18 +269,70 @@ func registerSubscriptions(e *echo.Echo, d *db.DB) {
 	})
 }
 
+func mapInvoiceMutationErr(err error, wrongStateMsg string) error {
+	var ife *repository.InvoiceFieldErrors
+	if errors.As(err, &ife) {
+		return apperr.Validation(ife.Fields)
+	}
+	if errors.Is(err, repository.ErrWrongState) {
+		return apperr.Conflict("wrong_state", wrongStateMsg)
+	}
+	if errors.Is(err, repository.ErrNotFound) {
+		return apperr.NotFound("not found")
+	}
+	return mapBillingErr(err)
+}
+
+type invoicePlacementsInput struct {
+	PlacementIDs []uuid.UUID `json:"placement_ids"`
+}
+
 func registerInvoices(e *echo.Echo, d *db.DB) {
 	r := repository.Invoices{}
+	e.POST("/invoices", func(c *echo.Context) error {
+		var in repository.ManualInvoiceInput
+		if err := validate.Bind(c, &in); err != nil {
+			return err
+		}
+		if err := validate.Struct(&in); err != nil {
+			return err
+		}
+		var m *repository.Invoice
+		err := d.WithTx(c.Request().Context(), func(tx *db.Tx) error {
+			var err error
+			m, err = r.CreateManual(c.Request().Context(), tx.X, in)
+			return err
+		})
+		if err != nil {
+			return mapInvoiceMutationErr(err, "Only a blocked or ready-for-review invoice can be changed")
+		}
+		emitChanged(c.Request().Context(), d, "invoices", m.ID)
+		emitChanged(c.Request().Context(), d, "dashboard")
+		return c.JSON(http.StatusCreated, m)
+	})
 	e.GET("/invoices", func(c *echo.Context) error {
 		page, err := parsePage(c)
 		if err != nil {
 			return err
 		}
-		f := repository.InvoiceFilter{Status: c.QueryParam("status")}
+		f := repository.InvoiceFilter{
+			Status:         c.QueryParam("status"),
+			DeliveryStatus: c.QueryParam("delivery_status"),
+			Q:              c.QueryParam("q"),
+		}
 		if f.Status != "" && !repository.ValidInvoiceStatus(f.Status) {
-			return apperr.BadRequest("status must be blocked, ready_for_review or issued")
+			return apperr.BadRequest("status must be blocked, ready_for_review, issued or paid")
+		}
+		if f.DeliveryStatus != "" && !repository.ValidDeliveryStatus(f.DeliveryStatus) {
+			return apperr.BadRequest("delivery_status must be not_sent, queued, sent or failed")
 		}
 		if f.ClientID, err = uuidQuery(c, "client_id"); err != nil {
+			return err
+		}
+		if f.Overdue, err = boolQuery(c, "overdue"); err != nil {
+			return err
+		}
+		if f.HasMissing, err = boolQuery(c, "has_missing"); err != nil {
 			return err
 		}
 		out, err := r.List(c.Request().Context(), d.X, f, page)
@@ -274,6 +374,113 @@ func registerInvoices(e *echo.Echo, d *db.DB) {
 		if err != nil {
 			return mapErr(err)
 		}
+		emitChanged(c.Request().Context(), d, "invoices", m.ID)
+		emitChanged(c.Request().Context(), d, "dashboard")
+		return c.JSON(http.StatusOK, m)
+	})
+	e.DELETE("/invoices/:id", func(c *echo.Context) error {
+		id, err := parseID(c)
+		if err != nil {
+			return err
+		}
+		err = d.WithTx(c.Request().Context(), func(tx *db.Tx) error {
+			return r.Delete(c.Request().Context(), tx.X, id)
+		})
+		if errors.Is(err, repository.ErrWrongState) {
+			return apperr.Conflict("wrong_state", "Only a blocked or ready-for-review invoice can be deleted")
+		}
+		if err != nil {
+			return mapErr(err)
+		}
+		emitChanged(c.Request().Context(), d, "invoices", id)
+		emitChanged(c.Request().Context(), d, "dashboard")
+		return c.NoContent(http.StatusNoContent)
+	})
+	e.POST("/invoices/:id/fill", func(c *echo.Context) error {
+		id, err := parseID(c)
+		if err != nil {
+			return err
+		}
+		var in fillInput
+		if err := validate.Bind(c, &in); err != nil {
+			return err
+		}
+		if len(in.Values) == 0 {
+			return fieldError("values", "required", "At least one value is required")
+		}
+		for i, v := range in.Values {
+			if v.Key == "" {
+				return fieldError(fmt.Sprintf("values[%d].key", i), "required", "A key is required")
+			}
+		}
+		var m *repository.Invoice
+		err = d.WithTx(c.Request().Context(), func(tx *db.Tx) error {
+			var err error
+			m, err = r.Fill(c.Request().Context(), tx.X, id, in.Values)
+			return err
+		})
+		var fe *repository.FillError
+		if errors.As(err, &fe) {
+			return fieldError(fe.Field, fe.Rule, fe.Message)
+		}
+		if errors.Is(err, repository.ErrWrongState) {
+			return apperr.Conflict("wrong_state", "Only a blocked or ready-for-review invoice can be filled")
+		}
+		if err != nil {
+			return mapErr(err)
+		}
+		emitChanged(c.Request().Context(), d, "invoices", m.ID)
+		emitChanged(c.Request().Context(), d, "dashboard")
+		return c.JSON(http.StatusOK, m)
+	})
+	e.POST("/invoices/:id/placements", func(c *echo.Context) error {
+		id, err := parseID(c)
+		if err != nil {
+			return err
+		}
+		var in invoicePlacementsInput
+		if err := validate.Bind(c, &in); err != nil {
+			return err
+		}
+		if len(in.PlacementIDs) == 0 {
+			return fieldError("placement_ids", "required", "At least one placement is required")
+		}
+		var m *repository.Invoice
+		err = d.WithTx(c.Request().Context(), func(tx *db.Tx) error {
+			var err error
+			m, err = r.AddPlacements(c.Request().Context(), tx.X, id, in.PlacementIDs)
+			return err
+		})
+		if err != nil {
+			return mapInvoiceMutationErr(err, "Only a blocked or ready-for-review invoice can add candidates")
+		}
+		emitChanged(c.Request().Context(), d, "invoices", m.ID)
+		emitChanged(c.Request().Context(), d, "dashboard")
+		return c.JSON(http.StatusOK, m)
+	})
+	e.DELETE("/invoices/:id/placements/:placementId", func(c *echo.Context) error {
+		id, err := parseID(c)
+		if err != nil {
+			return err
+		}
+		placementID, err := uuid.Parse(c.Param("placementId"))
+		if err != nil {
+			return apperr.NotFound("The placement is not on this invoice")
+		}
+		var m *repository.Invoice
+		err = d.WithTx(c.Request().Context(), func(tx *db.Tx) error {
+			var err error
+			m, err = r.RemovePlacement(c.Request().Context(), tx.X, id, placementID)
+			return err
+		})
+		if errors.Is(err, repository.ErrNotFound) {
+			return apperr.NotFound("The placement is not on this invoice")
+		}
+		if err != nil {
+			return mapInvoiceMutationErr(err, "Only a blocked or ready-for-review invoice can change its candidates")
+		}
+		emitChanged(c.Request().Context(), d, "invoices", m.ID)
+		emitChanged(c.Request().Context(), d, "dashboard")
 		return c.JSON(http.StatusOK, m)
 	})
 }

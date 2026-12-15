@@ -55,7 +55,7 @@ type Client struct {
 type Candidate struct {
 	First, Last string // Last == "" -> one-token (ambiguous) name
 	Nationality string
-	Role        string
+	MainRole    string
 	Birth       time.Time
 }
 
@@ -264,7 +264,7 @@ func buildModel(level Level, seed uint64) *Model {
 				name += "x"
 			}
 			used[name] = true
-			m.Candidates = append(m.Candidates, Candidate{First: name, Nationality: "Italiana", Role: roles[k], Birth: time.Date(1990, 1, 10+k, 0, 0, 0, 0, time.UTC)})
+			m.Candidates = append(m.Candidates, Candidate{First: name, Nationality: "Italiana", MainRole: roles[k], Birth: time.Date(1990, 1, 10+k, 0, 0, 0, 0, time.UTC)})
 			at := base[2] + 100 + k
 			fixedCand[at] = normalCands + k
 			ambiguousAt[at] = true
@@ -439,7 +439,7 @@ func makeCandidates(rng *rand.Rand, n int) []Candidate {
 		out = append(out, Candidate{
 			First: f, Last: l,
 			Nationality: nationalities[rng.IntN(len(nationalities))],
-			Role:        roles[rng.IntN(len(roles))],
+			MainRole:    roles[rng.IntN(len(roles))],
 			Birth:       time.Date(1975+rng.IntN(26), time.Month(1+rng.IntN(12)), 1+rng.IntN(28), 0, 0, 0, 0, time.UTC),
 		})
 	}

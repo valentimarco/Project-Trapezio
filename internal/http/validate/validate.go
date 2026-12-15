@@ -17,7 +17,10 @@ import (
 	"github.com/shopspring/decimal"
 )
 
-const maxBody = 1 << 20
+const (
+	maxBody      = 1 << 20
+	maxLargeBody = 16 << 20 // templates (2M chars) and inline logo data URLs (1.5M chars)
+)
 
 // FieldError describes one failed validation rule.
 type FieldError struct {
@@ -56,6 +59,11 @@ func instance() *validator.Validate {
 		_ = v.RegisterValidation("money", func(fl validator.FieldLevel) bool {
 			d, ok := fl.Field().Interface().(decimal.Decimal)
 			return ok && ValidMoney(d)
+		})
+		// money_pos: money and strictly greater than 0.
+		_ = v.RegisterValidation("money_pos", func(fl validator.FieldLevel) bool {
+			d, ok := fl.Field().Interface().(decimal.Decimal)
+			return ok && ValidMoney(d) && d.IsPositive()
 		})
 	})
 	return v
@@ -116,6 +124,8 @@ func message(fe validator.FieldError) string {
 		return "must be between 0 and 100 with at most 2 decimal places"
 	case "money":
 		return "must be a non-negative amount with at most 2 decimal places"
+	case "money_pos":
+		return "must be greater than 0 with at most 2 decimal places"
 	case "oneof":
 		return "must be one of: " + fe.Param()
 	case "max":
@@ -128,7 +138,17 @@ func message(fe validator.FieldError) string {
 
 // Bind strictly decodes the JSON body into dst (unknown fields are rejected, 400).
 func Bind(c *echo.Context, dst any) error {
-	body := http.MaxBytesReader(c.Response(), c.Request().Body, maxBody)
+	return bindBody(c, dst, maxBody)
+}
+
+// BindLarge is Bind with a larger body cap for endpoints whose contract
+// allows payloads over 1 MB (template HTML, inline logo data URLs).
+func BindLarge(c *echo.Context, dst any) error {
+	return bindBody(c, dst, maxLargeBody)
+}
+
+func bindBody(c *echo.Context, dst any, limit int64) error {
+	body := http.MaxBytesReader(c.Response(), c.Request().Body, limit)
 	dec := json.NewDecoder(body)
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(dst); err != nil {
@@ -138,4 +158,10 @@ func Bind(c *echo.Context, dst any) error {
 		return apperr.BadRequest("invalid JSON body: trailing data")
 	}
 	return nil
+}
+
+// Email reports whether s is a valid email address using the same validator
+// rule as the struct tags.
+func Email(s string) bool {
+	return instance().Var(s, "email") == nil
 }

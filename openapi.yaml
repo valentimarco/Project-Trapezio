@@ -105,6 +105,10 @@ paths:
       summary: List clients
       parameters:
         - $ref: "#/components/parameters/Q"
+        - name: rules_missing
+          in: query
+          description: "`true`: only clients whose rules were never configured."
+          schema: { type: boolean }
         - $ref: "#/components/parameters/Limit"
         - $ref: "#/components/parameters/Offset"
       responses:
@@ -341,6 +345,10 @@ paths:
           in: query
           description: "`true` lists only the active placements (the `active_placements` view)."
           schema: { type: boolean, default: false }
+        - name: unbilled
+          in: query
+          description: "`true` lists only placements whose start date has been reached and that have no invoice charge yet."
+          schema: { type: boolean, default: false }
         - $ref: "#/components/parameters/Limit"
         - $ref: "#/components/parameters/Offset"
       responses:
@@ -355,9 +363,13 @@ paths:
       tags: [placements]
       summary: Create a placement
       description: |
-        `fee_percentage` defaults to the client's. A reference to a missing
-        client, candidate or account manager is `422 invalid_reference`; the
-        natural key (client, candidate, signed_at) is unique (`409 duplicate`).
+        `role` is required (trimmed, 1..200 characters) and `ral` is required
+        and must be greater than 0. `fee_percentage` defaults to the client's.
+        A reference to a missing client, candidate or account manager is
+        `422 invalid_reference`. The natural key (client, candidate, signed_at)
+        is unique, and a candidate cannot have the same role twice at the same
+        client (trimmed, case-insensitive): both are `409 duplicate`. Invalid
+        role, ral or dates are `422 validation_failed` with field errors.
       requestBody:
         required: true
         content:
@@ -499,11 +511,27 @@ paths:
       parameters:
         - { name: client_id, in: query, schema: { type: string, format: uuid } }
         - { name: status, in: query, schema: { $ref: "#/components/schemas/InvoiceStatus" } }
+        - name: overdue
+          in: query
+          description: "`true`: only `issued` invoices whose `due_date` is before today."
+          schema: { type: boolean }
+        - name: has_missing
+          in: query
+          description: "`true`: only invoices with at least one missing item."
+          schema: { type: boolean }
+        - name: delivery_status
+          in: query
+          description: "Filter on `delivery.status`."
+          schema: { type: string, enum: [not_sent, queued, sent, failed] }
+        - name: q
+          in: query
+          description: Case-insensitive search on client name and invoice number.
+          schema: { type: string }
         - $ref: "#/components/parameters/Limit"
         - $ref: "#/components/parameters/Offset"
       responses:
         "200":
-          description: A page of invoices
+          description: A page of invoices, open ones oldest billing date first, then the rest newest first
           content:
             application/json:
               schema: { $ref: "#/components/schemas/InvoiceList" }
@@ -949,7 +977,7 @@ paths:
         and its `account_manager` (options are match ids); subscription
         `amount`, `renewal_day`, `cancelled_at`; client `courtesy_emails`,
         `requires_po`, `fee_percentage` (within_file only); candidate
-        `birth_date`, `nationality`, `role`; account manager `email`; and the
+        `birth_date`, `nationality`, `main_role`; account manager `email`; and the
         **names**: `client.name`, `account_manager.name` (a spelling) and
         `candidate.name`, whose value is the JSON text of
         `{"first_name","last_name"}` (one choice for a swapped split).
@@ -1256,12 +1284,15 @@ components:
         requires_po: { type: boolean }
     Client:
       type: object
-      required: [id, name, fee_percentage, billing_config, created_at, updated_at]
+      required: [id, name, fee_percentage, billing_config, rules_configured, template_id, created_by_import_id, created_at, updated_at]
       properties:
         id: { type: string, format: uuid }
         name: { type: string }
         fee_percentage: { $ref: "#/components/schemas/Percent" }
         billing_config: { $ref: "#/components/schemas/BillingConfig" }
+        rules_configured: { type: boolean }
+        template_id: { type: [string, "null"], format: uuid }
+        created_by_import_id: { type: [string, "null"], format: uuid }
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
     ClientInput:
@@ -1281,14 +1312,14 @@ components:
 
     Candidate:
       type: object
-      required: [id, first_name, last_name, birth_date, nationality, role, created_at, updated_at]
+      required: [id, first_name, last_name, birth_date, nationality, main_role, created_at, updated_at]
       properties:
         id: { type: string, format: uuid }
         first_name: { type: string }
         last_name: { type: string }
         birth_date: { oneOf: [{ $ref: "#/components/schemas/Date" }, { type: "null" }] }
         nationality: { type: [string, "null"] }
-        role: { type: [string, "null"] }
+        main_role: { type: [string, "null"] }
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
     CandidateInput:
@@ -1300,7 +1331,7 @@ components:
         last_name: { type: string, maxLength: 200 }
         birth_date: { type: [string, "null"], format: date }
         nationality: { type: [string, "null"], maxLength: 100 }
-        role: { type: [string, "null"], maxLength: 200 }
+        main_role: { type: [string, "null"], maxLength: 200 }
     CandidateList:
       type: object
       required: [items, total]
@@ -1333,7 +1364,7 @@ components:
 
     Placement:
       type: object
-      required: [id, client_id, candidate_id, account_manager_id, signed_at, start_date, end_date, ral, fee_percentage, created_at, updated_at]
+      required: [id, client_id, candidate_id, account_manager_id, signed_at, start_date, end_date, ral, fee_percentage, role, client_name, candidate_name, account_manager_name, created_at, updated_at]
       properties:
         id: { type: string, format: uuid }
         client_id: { type: string, format: uuid }
@@ -1344,6 +1375,12 @@ components:
         end_date: { oneOf: [{ $ref: "#/components/schemas/Date" }, { type: "null" }] }
         ral: { oneOf: [{ $ref: "#/components/schemas/Money" }, { type: "null" }] }
         fee_percentage: { $ref: "#/components/schemas/Percent" }
+        role:
+          type: [string, "null"]
+          description: "Effective role: the placement's own role, falling back to the candidate's main role when the placement has none."
+        client_name: { type: string }
+        candidate_name: { type: string, description: "first_name last_name" }
+        account_manager_name: { type: string }
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
     PlacementInput:
@@ -1357,7 +1394,14 @@ components:
         signed_at: { type: string, format: date }
         start_date: { type: [string, "null"], format: date }
         end_date: { type: [string, "null"], format: date, description: "Not before start_date." }
-        ral: { oneOf: [{ $ref: "#/components/schemas/MoneyInput" }, { type: "null" }] }
+        role:
+          type: string
+          minLength: 1
+          maxLength: 200
+          description: "Required on POST (trimmed, 1..200 characters). Optional on PUT: omitted keeps the stored role; when present it must be non-blank and at most 200 characters."
+        ral:
+          oneOf: [{ $ref: "#/components/schemas/MoneyInput" }, { type: "null" }]
+          description: "Required and greater than 0 on create. On update, omitted or null clears it, otherwise it must be greater than 0; at most 2 decimals."
         fee_percentage:
           oneOf: [{ $ref: "#/components/schemas/PercentInput" }, { type: "null" }]
           description: Omitted on create, copied from the client; omitted on update, kept.
@@ -1404,43 +1448,120 @@ components:
 
     InvoiceStatus:
       type: string
-      enum: [blocked, ready_for_review, issued]
+      enum: [blocked, ready_for_review, issued, paid]
+    InputKind:
+      type: string
+      enum: [text, money, percent, date, email, int]
+    MissingItem:
+      type: object
+      required: [key, kind, label, input, source, rule_id, current_value]
+      properties:
+        key: { type: string }
+        kind: { type: string, enum: [owned_field, invoice_field, client_setup] }
+        label: { type: string }
+        input:
+          oneOf:
+            - $ref: "#/components/schemas/InputKind"
+            - { type: "null" }
+        source:
+          oneOf:
+            - { type: "null" }
+            - type: object
+              required: [entity, id, field]
+              properties:
+                entity: { type: string, enum: [placement, client, candidate, subscription] }
+                id: { type: string, format: uuid }
+                field: { type: string }
+        rule_id: { type: [string, "null"], format: uuid }
+        current_value: { type: [string, "null"] }
+    CalculationExplanation:
+      type: object
+      required: [base, percentage, text]
+      properties:
+        base:
+          oneOf: [{ $ref: "#/components/schemas/Money" }, { type: "null" }]
+        percentage:
+          oneOf: [{ $ref: "#/components/schemas/Percent" }, { type: "null" }]
+        text: { type: string }
+    Delivery:
+      type: object
+      required: [status, to, cc, attempted_at, sent_at, error]
+      properties:
+        status: { type: string, enum: [not_sent, queued, sent, failed] }
+        to: { type: [string, "null"], format: email }
+        cc: { type: array, items: { type: string, format: email } }
+        attempted_at: { type: [string, "null"], format: date-time }
+        sent_at: { type: [string, "null"], format: date-time }
+        error: { type: [string, "null"] }
+    RuleCheck:
+      type: object
+      required: [rule_id, type, passed, message]
+      properties:
+        rule_id: { type: [string, "null"], format: uuid }
+        type:
+          type: string
+          enum: [courtesy_copies, require_external_id, payment_terms, billing_date, require_po, client_configured]
+        passed: { type: boolean }
+        message: { type: string }
     InvoiceCharge:
       type: object
-      required: [id, invoice_id, placement_id, subscription_id, description, amount, created_at, updated_at]
+      required: [id, invoice_id, placement_id, subscription_id, source, description, amount, calculation, overridden, audit_reason, created_at, updated_at]
       properties:
         id: { type: string, format: uuid }
         invoice_id: { type: string, format: uuid }
         placement_id: { type: [string, "null"], format: uuid }
         subscription_id: { type: [string, "null"], format: uuid }
+        source: { type: string, enum: [placement, subscription, manual] }
         description: { type: string }
-        amount: { $ref: "#/components/schemas/Money" }
+        amount:
+          oneOf: [{ $ref: "#/components/schemas/Money" }, { type: "null" }]
+        calculation:
+          oneOf: [{ $ref: "#/components/schemas/CalculationExplanation" }, { type: "null" }]
+        overridden: { type: boolean }
+        audit_reason: { type: [string, "null"] }
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
     Invoice:
       type: object
-      required: [id, client_id, number, kind, status, period_start, period_end, po_number, missing_fields, issued_at, notes, audit_reason, import_job_id, total, created_at, updated_at]
+      required: [id, client_id, client_name, number, kind, status, billing_date, due_date, period_start, period_end, po_number, template_id, fields, missing, rule_checks, delivery, issued_at, paid_at, overdue, notes, audit_reason, import_job_id, billing_run_id, total, calculated_at, created_at, updated_at]
       properties:
         id: { type: string, format: uuid }
         client_id: { type: string, format: uuid }
+        client_name: { type: string }
         number: { type: [string, "null"] }
         kind: { type: string, enum: [subscription, placement, both, manual] }
         status: { $ref: "#/components/schemas/InvoiceStatus" }
+        billing_date:
+          oneOf: [{ $ref: "#/components/schemas/Date" }, { type: "null" }]
+        due_date:
+          oneOf: [{ $ref: "#/components/schemas/Date" }, { type: "null" }]
         period_start: { oneOf: [{ $ref: "#/components/schemas/Date" }, { type: "null" }] }
         period_end: { oneOf: [{ $ref: "#/components/schemas/Date" }, { type: "null" }] }
         po_number: { type: [string, "null"] }
-        missing_fields:
+        template_id: { type: [string, "null"], format: uuid }
+        fields:
+          type: object
+          additionalProperties: { type: string }
+        missing:
           type: array
-          description: What blocks the invoice (free-form entries).
-          items: {}
+          items: { $ref: "#/components/schemas/MissingItem" }
+        rule_checks:
+          type: array
+          items: { $ref: "#/components/schemas/RuleCheck" }
+        delivery: { $ref: "#/components/schemas/Delivery" }
         issued_at: { type: [string, "null"], format: date-time }
+        paid_at:
+          oneOf: [{ $ref: "#/components/schemas/Date" }, { type: "null" }]
+        overdue: { type: boolean }
         notes: { type: [string, "null"] }
         audit_reason: { type: [string, "null"] }
         import_job_id:
           type: [string, "null"]
           format: uuid
           description: The import that recorded this invoice as already issued.
+        billing_run_id: { type: [string, "null"], format: uuid }
         total: { $ref: "#/components/schemas/Money" }
+        calculated_at: { type: [string, "null"], format: date-time }
         charges:
           type: array
           description: Only on `GET /invoices/{id}`.
@@ -1576,7 +1697,7 @@ components:
       description: A catalog field a column maps to; `extra` keeps the value unmapped, `ignore` drops it.
       enum: [client.name, client.fee_percentage, client.courtesy_emails, client.requires_po,
         candidate.full_name, candidate.first_name, candidate.last_name, candidate.birth_date,
-        candidate.nationality, candidate.role, account_manager.name, account_manager.email,
+        candidate.nationality, candidate.main_role, account_manager.name, account_manager.email,
         placement.signed_at, placement.start_date, placement.end_date, placement.ral,
         placement.fee_percentage, placement.fee_amount, placement.fee_invoiced,
         invoice.number, invoice.issued_at, subscription.amount, subscription.renewal_day,
@@ -1737,7 +1858,7 @@ components:
         Values the file carries for the entity (filled by resolve and the
         diff) plus what the user set. Client: `fee_percentage` (string),
         `name`, `courtesy_emails` (string[]), `requires_po`; candidate:
-        `first_name`, `last_name`, `birth_date`, `nationality`, `role`;
+        `first_name`, `last_name`, `birth_date`, `nationality`, `main_role`;
         account manager: `name`, `email`.
       additionalProperties: true
     MatchDecisionInput:
@@ -1828,7 +1949,7 @@ components:
         import_match_id: { type: [string, "null"], format: uuid, description: "Owner when the field belongs to a client/candidate/account manager." }
         field:
           type: string
-          examples: [placement.start_date, account_manager, client.name, candidate.name, candidate.role]
+          examples: [placement.start_date, account_manager, client.name, candidate.name, candidate.main_role]
         db_value: { type: [string, "null"], description: "db_vs_file only." }
         file_value: { type: [string, "null"], description: "db_vs_file only." }
         options:

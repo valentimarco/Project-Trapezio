@@ -16,6 +16,7 @@ import (
 
 	"github.com/riverqueue/river"
 
+	"gyver/internal/billing"
 	"gyver/internal/config"
 	"gyver/internal/db"
 	"gyver/internal/events"
@@ -176,6 +177,7 @@ func newJobs(cfg config.Config, d *db.DB, tel *telemetry.Client, work bool) (*ri
 		return nil, nil, err
 	}
 	deps.River = jc
+	deps.Billing = billing.AfterImportTrigger{Cfg: cfg, DB: d, River: jc}
 	return jc, deps, nil
 }
 
@@ -253,6 +255,7 @@ func serve(withWorkers bool) error {
 		Telemetry: tel,
 		Hub:       hub,
 		DB:        d,
+		Store:     deps.Store,
 		Importer:  deps, // mounts the tus handler (Store and River are set)
 	})
 	if withWorkers {

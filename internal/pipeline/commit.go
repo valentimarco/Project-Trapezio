@@ -291,6 +291,9 @@ func (deps CommitDeps) finishCompleted(ctx context.Context, id uuid.UUID, fileNa
 		if err := notifyCompleted(ctx, tx, id, fileName, report); err != nil {
 			return err
 		}
+		if err := notifyClientsCreated(ctx, tx, id); err != nil {
+			return err
+		}
 		if deps.Billing == nil {
 			deps.Billing = NoopBilling{}
 		}
@@ -352,6 +355,58 @@ func notifyCompleted(ctx context.Context, tx *db.Tx, id uuid.UUID, fileName stri
 		},
 	}); err != nil {
 		return fmt.Errorf("commit: completed notification: %w", err)
+	}
+	return nil
+}
+
+// notifyClientsCreated writes the clients_created notification once per
+// import when the commit created new clients (the same import_matches source
+// as the client decoration's created_by_import_id). It is idempotent: an
+// existing notification for the import is left alone.
+func notifyClientsCreated(ctx context.Context, tx *db.Tx, id uuid.UUID) error {
+	var exists bool
+	if err := tx.X.NewQuery(`SELECT EXISTS (SELECT 1 FROM notifications
+		WHERE import_job_id = {:job}::uuid AND kind = 'clients_created')`).
+		Bind(dbx.Params{"job": id}).WithContext(ctx).Row(&exists); err != nil {
+		return fmt.Errorf("commit: check clients_created notification: %w", err)
+	}
+	if exists {
+		return nil
+	}
+	var rows []struct {
+		MatchedID uuid.UUID `db:"matched_id"`
+	}
+	if err := tx.X.NewQuery(`SELECT matched_id FROM import_matches
+		WHERE import_job_id = {:job}::uuid AND entity = 'client'
+		  AND decision = 'create' AND matched_id IS NOT NULL
+		ORDER BY id`).
+		Bind(dbx.Params{"job": id}).WithContext(ctx).All(&rows); err != nil {
+		return fmt.Errorf("commit: list created clients of %s: %w", id, err)
+	}
+	if len(rows) == 0 {
+		return nil
+	}
+	ids := make([]string, len(rows))
+	for i, r := range rows {
+		ids[i] = r.MatchedID.String()
+	}
+	count := len(ids)
+	title := fmt.Sprintf("%d new clients need billing rules", count)
+	if count == 1 {
+		title = "1 new client needs billing rules"
+	}
+	jobID := id
+	if _, err := events.Notify(ctx, tx, events.Notification{
+		Kind:        "clients_created",
+		ImportJobID: &jobID,
+		Title:       title,
+		Payload: map[string]any{
+			"import_job_id": id.String(),
+			"client_ids":    ids,
+			"count":         count,
+		},
+	}); err != nil {
+		return fmt.Errorf("commit: clients_created notification: %w", err)
 	}
 	return nil
 }

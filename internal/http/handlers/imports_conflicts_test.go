@@ -8,6 +8,7 @@ package handlers_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -792,6 +793,113 @@ func TestConflicts_Get(t *testing.T) {
 	st, _ = e.do(t, "GET", "/imports/00000000-0000-0000-0000-000000000000/conflicts", "")
 	if st != http.StatusNotFound {
 		t.Fatalf("unknown import = %d, want 404", st)
+	}
+}
+
+func TestConflicts_OwnerAndClientFilter(t *testing.T) {
+	e := setupImporter(t)
+	job := mkImport(t, e, "awaiting_commit")
+	clientA := mkClient(t, e, "Acme")
+	clientB := mkClient(t, e, "Beta")
+	cmA := mkLinkMatch(t, e, job, "client", "acme", "Acme", clientA)
+	cmB := mkLinkMatch(t, e, job, "client", "beta", "Beta", clientB)
+	cmNew := mkMatch(t, e, job, "client", "gamma", "Gamma", 1, "create",
+		`{"name":"Gamma","fee_percentage":"10"}`)
+	km := mkMatch(t, e, job, "candidate", "mario rossi", "Mario Rossi", 1, "create",
+		`{"first_name":"Mario","last_name":"Rossi","main_role":"Engineer"}`)
+	am := mkMatch(t, e, job, "account_manager", "boss", "Boss", 1, "create", `{"name":"Boss"}`)
+
+	mkRecord(t, e, job, 1, "placement", cmA, km, am, clientA, "", "",
+		`{"placement.signed_at":"2026-01-15"}`, "", "", "")
+	mkRecord(t, e, job, 2, "placement", cmB, km, am, clientB, "", "",
+		`{"placement.signed_at":"2026-02-10"}`, "", "", "")
+	mkRecord(t, e, job, 3, "subscription", cmNew, "", "", "", "", "",
+		`{"subscription.started_at":"2026-03-05"}`, "", "", "")
+
+	mkConflict(t, e, job, "db_vs_file", "placement", "placement.ral", 1, "", "1", "2", "", "", "take_file")
+	mkConflict(t, e, job, "db_vs_file", "placement", "placement.ral", 2, "", "1", "2", "", "", "take_file")
+	mkConflict(t, e, job, "db_vs_file", "subscription", "subscription.amount", 3, "", "1", "2", "", "", "take_file")
+	mkConflict(t, e, job, "db_vs_file", "client", "client.name", -1, cmA, "Acme", "Acme Srl", "", "", "take_file")
+	mkConflict(t, e, job, "db_vs_file", "candidate", "candidate.birth_date", -1, km, "1990-01-01", "1989-05-01", "", "", "take_file")
+	mkConflict(t, e, job, "db_vs_file", "account_manager", "account_manager.name", -1, am, "Boss", "Boss Srl", "", "", "take_file")
+
+	st, out := e.do(t, "GET", "/imports/"+job+"/conflicts?kind=db_vs_file", "")
+	if st != http.StatusOK || out["total"].(float64) != 6 {
+		t.Fatalf("list %d %v", st, out)
+	}
+	byField := map[string]map[string]any{}
+	for _, raw := range out["items"].([]any) {
+		it := raw.(map[string]any)
+		owner, ok := it["owner"].(map[string]any)
+		if !ok {
+			t.Fatalf("conflict %v has no owner", it)
+		}
+		for _, key := range []string{"label", "client_id", "client_name", "candidate_name", "signed_at", "started_at"} {
+			if _, ok := owner[key]; !ok {
+				t.Fatalf("owner missing %s: %v", key, owner)
+			}
+		}
+		byField[it["field"].(string)+"#"+fmt.Sprint(it["record_seq"])+"#"+fmt.Sprint(it["entity"])] = it
+	}
+	find := func(field, entity string, seq any) map[string]any {
+		t.Helper()
+		for _, raw := range out["items"].([]any) {
+			it := raw.(map[string]any)
+			if it["field"] == field && it["entity"] == entity && it["record_seq"] == seq {
+				return it
+			}
+		}
+		t.Fatalf("conflict %s/%s/%v not found", field, entity, seq)
+		return nil
+	}
+	recA := find("placement.ral", "placement", float64(1))
+	ownerA := recA["owner"].(map[string]any)
+	if ownerA["label"] != "Mario Rossi @ Acme · signed 2026-01" ||
+		ownerA["client_id"] != clientA || ownerA["client_name"] != "Acme" ||
+		ownerA["candidate_name"] != "Mario Rossi" || ownerA["signed_at"] != "2026-01-15" ||
+		ownerA["started_at"] != nil {
+		t.Fatalf("placement A owner = %v", ownerA)
+	}
+	recNew := find("subscription.amount", "subscription", float64(3))
+	ownerNew := recNew["owner"].(map[string]any)
+	if ownerNew["client_id"] != cmNew || ownerNew["client_name"] != "Gamma" ||
+		ownerNew["label"] != "Gamma · started 2026-03" || ownerNew["started_at"] != "2026-03-05" ||
+		ownerNew["signed_at"] != nil {
+		t.Fatalf("new client record owner = %v", ownerNew)
+	}
+	cand := find("candidate.birth_date", "candidate", nil)
+	ownerCand := cand["owner"].(map[string]any)
+	if ownerCand["client_id"] != nil || ownerCand["candidate_name"] != "Mario Rossi" ||
+		ownerCand["label"] != "Mario Rossi" {
+		t.Fatalf("candidate owner = %v", ownerCand)
+	}
+	amItem := find("account_manager.name", "account_manager", nil)
+	ownerAM := amItem["owner"].(map[string]any)
+	if ownerAM["client_id"] != nil || ownerAM["label"] != "Boss" {
+		t.Fatalf("account manager owner = %v", ownerAM)
+	}
+
+	// client_id filters by owner.client_id, existing client or create match id.
+	st, out = e.do(t, "GET", "/imports/"+job+"/conflicts?client_id="+clientA, "")
+	if st != http.StatusOK || out["total"].(float64) != 2 {
+		t.Fatalf("clientA filter %d %v", st, out)
+	}
+	for _, raw := range out["items"].([]any) {
+		o := raw.(map[string]any)["owner"].(map[string]any)
+		if o["client_id"] != clientA {
+			t.Fatalf("clientA filter leaked %v", o)
+		}
+	}
+	st, out = e.do(t, "GET", "/imports/"+job+"/conflicts?client_id="+cmNew, "")
+	if st != http.StatusOK || out["total"].(float64) != 1 {
+		t.Fatalf("create match filter %d %v", st, out)
+	}
+	st, out = e.do(t, "GET", "/imports/"+job+"/conflicts?client_id="+km, "")
+	if st != http.StatusOK || out["total"].(float64) != 0 {
+		t.Fatalf("candidate match filter %d %v", st, out)
+	}
+	if st, _ := e.do(t, "GET", "/imports/"+job+"/conflicts?client_id=nope", ""); st != http.StatusBadRequest {
+		t.Fatalf("bad client_id = %d, want 400", st)
 	}
 }
 

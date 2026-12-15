@@ -379,7 +379,7 @@ type diffJob struct {
 // startDiff answers POST /imports/:id/diff: only in awaiting_matches, and
 // only when no match is pending and every create match carries the
 // attributes its entity requires (client: fee_percentage; candidate:
-// first_name, last_name) — otherwise 422 with the list. It moves the import
+// first_name, last_name, main_role) — otherwise 422 with the list. It moves the import
 // to diffing by CAS, enqueues DiffArgs{Scope: "all"} in the same
 // transaction, and captures import_matches_decided.
 func (h importHandlers) startDiff(c *echo.Context) error {
@@ -470,7 +470,7 @@ func diffReadiness(ctx context.Context, tx *db.Tx, job uuid.UUID) error {
 	}
 	required := map[string][]string{
 		"client":    {"fee_percentage"},
-		"candidate": {"first_name", "last_name"},
+		"candidate": {"first_name", "last_name", "main_role"},
 	}
 	for _, m := range creates {
 		var missing []string

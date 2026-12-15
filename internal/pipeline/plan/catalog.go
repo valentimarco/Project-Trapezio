@@ -17,7 +17,7 @@ const (
 	CandidateLastName     Target = "candidate.last_name"
 	CandidateBirthDate    Target = "candidate.birth_date"
 	CandidateNationality  Target = "candidate.nationality"
-	CandidateRole         Target = "candidate.role"
+	CandidateMainRole     Target = "candidate.main_role"
 	AccountManagerName    Target = "account_manager.name"
 	AccountManagerEmail   Target = "account_manager.email"
 	PlacementSignedAt     Target = "placement.signed_at"
@@ -41,7 +41,7 @@ const (
 func AllTargets() []Target {
 	return []Target{
 		ClientName, ClientFeePercentage, ClientCourtesyEmails, ClientRequiresPO,
-		CandidateFullName, CandidateFirstName, CandidateLastName, CandidateBirthDate, CandidateNationality, CandidateRole,
+		CandidateFullName, CandidateFirstName, CandidateLastName, CandidateBirthDate, CandidateNationality, CandidateMainRole,
 		AccountManagerName, AccountManagerEmail,
 		PlacementSignedAt, PlacementStartDate, PlacementEndDate, PlacementRAL, PlacementFeePercent, PlacementFeeAmount, PlacementFeeInvoiced,
 		InvoiceNumber, InvoiceIssuedAt,

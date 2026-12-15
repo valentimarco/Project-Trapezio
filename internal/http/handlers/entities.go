@@ -21,10 +21,29 @@ import (
 // Register mounts /clients, /candidates and /account-managers.
 func Register(e *echo.Echo, d *db.DB) {
 	c, ca, am := repository.Clients{}, repository.Candidates{}, repository.AccountManagers{}
-	mount(e, d, "/clients", resource[repository.Client, repository.ClientInput]{c.List, c.Get, c.Create, c.Update, c.Delete})
-	mount(e, d, "/candidates", resource[repository.Candidate, repository.CandidateInput]{ca.List, ca.Get, ca.Create, ca.Update, ca.Delete})
-	mount(e, d, "/account-managers", resource[repository.AccountManager, repository.AccountManagerInput]{am.List, am.Get, am.Create, am.Update, am.Delete})
+	clientFilter := func(c *echo.Context, f repository.ListFilter) (repository.ListFilter, error) {
+		switch c.QueryParam("rules_missing") {
+		case "", "false":
+		case "true":
+			f.RulesMissing = true
+		default:
+			return f, apperr.BadRequest("rules_missing must be true or false")
+		}
+		return f, nil
+	}
+	mount(e, d, "/clients", resource[repository.Client, repository.ClientInput]{
+		list: c.List, get: c.Get, create: c.Create, update: c.Update, delete: c.Delete, filter: clientFilter,
+	})
+	mount(e, d, "/candidates", resource[repository.Candidate, repository.CandidateInput]{
+		list: ca.List, get: ca.Get, create: ca.Create, update: ca.Update, delete: ca.Delete,
+	})
+	mount(e, d, "/account-managers", resource[repository.AccountManager, repository.AccountManagerInput]{
+		list: am.List, get: am.Get, create: am.Create, update: am.Update, delete: am.Delete,
+	})
 	registerBilling(e, d)
+	registerBillingConfig(e, d)
+	registerDashboard(e, d)
+	registerReports(e, d)
 }
 
 type resource[M, In any] struct {
@@ -33,6 +52,7 @@ type resource[M, In any] struct {
 	create func(context.Context, dbx.Builder, In) (*M, error)
 	update func(context.Context, dbx.Builder, uuid.UUID, In) (*M, error)
 	delete func(context.Context, dbx.Builder, uuid.UUID) error
+	filter func(*echo.Context, repository.ListFilter) (repository.ListFilter, error)
 }
 
 // normalizer is implemented by *In.
@@ -48,7 +68,13 @@ func mount[M, In any, P normalizer[In]](e *echo.Echo, d *db.DB, path string, r r
 		if err != nil {
 			return err
 		}
-		out, err := r.list(c.Request().Context(), d.X, repository.ListFilter{Q: c.QueryParam("q")}, page)
+		f := repository.ListFilter{Q: c.QueryParam("q")}
+		if r.filter != nil {
+			if f, err = r.filter(c, f); err != nil {
+				return err
+			}
+		}
+		out, err := r.list(c.Request().Context(), d.X, f, page)
 		if err != nil {
 			return mapErr(err)
 		}
