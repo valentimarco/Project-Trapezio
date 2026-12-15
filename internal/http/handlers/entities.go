@@ -42,6 +42,7 @@ func Register(e *echo.Echo, d *db.DB) {
 	})
 	registerBilling(e, d)
 	registerBillingConfig(e, d)
+	registerReports(e, d)
 }
 
 type resource[M, In any] struct {
