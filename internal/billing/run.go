@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"sort"
 	"time"
 
 	"github.com/google/uuid"
@@ -154,6 +155,7 @@ func runInTx(ctx context.Context, tx *db.Tx, runID uuid.UUID) error {
 	counts := repository.BillingRunCounts{}
 	created := map[uuid.UUID]bool{}
 	recalculated := map[uuid.UUID]bool{}
+	touched := map[uuid.UUID]bool{}
 
 	// (a) PLACEMENTS: unbilled placements whose start date is reached.
 	var placements []unbilledPlacement
@@ -196,6 +198,7 @@ func runInTx(ctx context.Context, tx *db.Tx, runID uuid.UUID) error {
 			}
 			counts.Recalculated++
 			recalculated[openID] = true
+			touched[openID] = true
 		case errors.Is(err, sql.ErrNoRows):
 			id, err := createRunInvoice(ctx, tx.X, g.ClientID, "placement", nil, nil, runID)
 			if err != nil {
@@ -211,6 +214,7 @@ func runInTx(ctx context.Context, tx *db.Tx, runID uuid.UUID) error {
 			}
 			counts.Created++
 			created[id] = true
+			touched[id] = true
 		default:
 			return err
 		}
@@ -249,6 +253,7 @@ func runInTx(ctx context.Context, tx *db.Tx, runID uuid.UUID) error {
 		}
 		counts.Created++
 		created[id] = true
+		touched[id] = true
 	}
 
 	// (c) RECALCULATE every other open invoice. Never touch issued/paid.
@@ -278,6 +283,7 @@ func runInTx(ctx context.Context, tx *db.Tx, runID uuid.UUID) error {
 		}
 		if before != after {
 			counts.Recalculated++
+			touched[id] = true
 		} else {
 			counts.Unchanged++
 		}
@@ -313,8 +319,22 @@ func runInTx(ctx context.Context, tx *db.Tx, runID uuid.UUID) error {
 	}); err != nil {
 		return err
 	}
-	// TODO(events): emit transient changed events {resource: invoices, ids}
-	// (+ dashboard) once the events round adds them to internal/events.
+	// Transient changed events: the touched invoices, the dashboard and the
+	// run list/detail. The notify rides this transaction and commits with it.
+	touchedIDs := make([]uuid.UUID, 0, len(touched))
+	for id := range touched {
+		touchedIDs = append(touchedIDs, id)
+	}
+	sort.Slice(touchedIDs, func(i, j int) bool { return touchedIDs[i].String() < touchedIDs[j].String() })
+	if err := events.PublishChanged(ctx, tx.X, events.ResourceInvoices, touchedIDs...); err != nil {
+		return err
+	}
+	if err := events.PublishChanged(ctx, tx.X, events.ResourceDashboard); err != nil {
+		return err
+	}
+	if err := events.PublishChanged(ctx, tx.X, events.ResourceBillingRuns, runID); err != nil {
+		return err
+	}
 	return nil
 }
 

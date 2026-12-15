@@ -77,6 +77,8 @@ func RegisterInvoiceIssue(e *echo.Echo, d *db.DB, store storage.Storage, rendere
 		if err != nil {
 			return mapErr(err)
 		}
+		emitChanged(c.Request().Context(), d, "invoices", id)
+		emitChanged(c.Request().Context(), d, "dashboard")
 		return c.JSON(http.StatusAccepted, inv)
 	})
 
@@ -105,6 +107,8 @@ func RegisterInvoiceIssue(e *echo.Echo, d *db.DB, store storage.Storage, rendere
 		if err != nil {
 			return mapErr(err)
 		}
+		emitChanged(c.Request().Context(), d, "invoices", id)
+		emitChanged(c.Request().Context(), d, "dashboard")
 		return c.JSON(http.StatusOK, inv)
 	})
 
@@ -125,6 +129,8 @@ func RegisterInvoiceIssue(e *echo.Echo, d *db.DB, store storage.Storage, rendere
 		if err != nil {
 			return mapErr(err)
 		}
+		emitChanged(c.Request().Context(), d, "invoices", id)
+		emitChanged(c.Request().Context(), d, "dashboard")
 		return c.JSON(http.StatusOK, inv)
 	})
 }

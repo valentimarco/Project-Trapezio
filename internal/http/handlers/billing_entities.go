@@ -306,8 +306,8 @@ func registerInvoices(e *echo.Echo, d *db.DB) {
 		if err != nil {
 			return mapInvoiceMutationErr(err, "Only a blocked or ready-for-review invoice can be changed")
 		}
-		// TODO(events): emit changed {resource: invoices, ids: [id]} and
-		// changed {resource: dashboard} once the events round lands.
+		emitChanged(c.Request().Context(), d, "invoices", m.ID)
+		emitChanged(c.Request().Context(), d, "dashboard")
 		return c.JSON(http.StatusCreated, m)
 	})
 	e.GET("/invoices", func(c *echo.Context) error {
@@ -374,6 +374,8 @@ func registerInvoices(e *echo.Echo, d *db.DB) {
 		if err != nil {
 			return mapErr(err)
 		}
+		emitChanged(c.Request().Context(), d, "invoices", m.ID)
+		emitChanged(c.Request().Context(), d, "dashboard")
 		return c.JSON(http.StatusOK, m)
 	})
 	e.DELETE("/invoices/:id", func(c *echo.Context) error {
@@ -390,6 +392,8 @@ func registerInvoices(e *echo.Echo, d *db.DB) {
 		if err != nil {
 			return mapErr(err)
 		}
+		emitChanged(c.Request().Context(), d, "invoices", id)
+		emitChanged(c.Request().Context(), d, "dashboard")
 		return c.NoContent(http.StatusNoContent)
 	})
 	e.POST("/invoices/:id/fill", func(c *echo.Context) error {
@@ -425,8 +429,8 @@ func registerInvoices(e *echo.Echo, d *db.DB) {
 		if err != nil {
 			return mapErr(err)
 		}
-		// TODO(events): emit changed {resource: invoices, ids: [id]} and
-		// changed {resource: dashboard} once the events round lands.
+		emitChanged(c.Request().Context(), d, "invoices", m.ID)
+		emitChanged(c.Request().Context(), d, "dashboard")
 		return c.JSON(http.StatusOK, m)
 	})
 	e.POST("/invoices/:id/placements", func(c *echo.Context) error {
@@ -450,8 +454,8 @@ func registerInvoices(e *echo.Echo, d *db.DB) {
 		if err != nil {
 			return mapInvoiceMutationErr(err, "Only a blocked or ready-for-review invoice can add candidates")
 		}
-		// TODO(events): emit changed {resource: invoices, ids: [id]} and
-		// changed {resource: dashboard} once the events round lands.
+		emitChanged(c.Request().Context(), d, "invoices", m.ID)
+		emitChanged(c.Request().Context(), d, "dashboard")
 		return c.JSON(http.StatusOK, m)
 	})
 	e.DELETE("/invoices/:id/placements/:placementId", func(c *echo.Context) error {
@@ -475,8 +479,8 @@ func registerInvoices(e *echo.Echo, d *db.DB) {
 		if err != nil {
 			return mapInvoiceMutationErr(err, "Only a blocked or ready-for-review invoice can change its candidates")
 		}
-		// TODO(events): emit changed {resource: invoices, ids: [id]} and
-		// changed {resource: dashboard} once the events round lands.
+		emitChanged(c.Request().Context(), d, "invoices", m.ID)
+		emitChanged(c.Request().Context(), d, "dashboard")
 		return c.JSON(http.StatusOK, m)
 	})
 }

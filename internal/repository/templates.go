@@ -47,8 +47,9 @@ var ErrCannotUnsetDefault = errors.New("store: the default template cannot be un
 
 // TemplateInUseError reports why a template cannot be deleted.
 type TemplateInUseError struct {
-	Default bool
-	Clients int
+	Default      bool
+	Clients      int
+	OpenInvoices int
 }
 
 func (e *TemplateInUseError) Error() string { return "store: template is in use" }
@@ -214,10 +215,14 @@ func (r Templates) Delete(ctx context.Context, b dbx.Builder, id uuid.UUID) erro
 		WithContext(ctx).Bind(dbx.Params{"id": id}).Row(&clients); err != nil {
 		return err
 	}
-	// TODO(invoice phase): also guard open invoices referencing the template
-	// and report them in the 409 in_use details.
-	if clients > 0 {
-		return &TemplateInUseError{Clients: clients}
+	var openInvoices int
+	if err := b.NewQuery(`SELECT count(*) FROM invoices
+		WHERE template_id = {:id} AND status IN ('blocked', 'ready_for_review')`).
+		WithContext(ctx).Bind(dbx.Params{"id": id}).Row(&openInvoices); err != nil {
+		return err
+	}
+	if clients > 0 || openInvoices > 0 {
+		return &TemplateInUseError{Clients: clients, OpenInvoices: openInvoices}
 	}
 	return del(ctx, b, "invoice_templates", id)
 }

@@ -749,6 +749,17 @@ func (r Invoices) RemovePlacement(ctx context.Context, b dbx.Builder, invoiceID,
 	return r.Get(ctx, b, invoiceID)
 }
 
+// OpenIDsForClient returns the client's open (blocked / ready_for_review)
+// invoice ids, ordered by id.
+func (Invoices) OpenIDsForClient(ctx context.Context, b dbx.Builder, clientID uuid.UUID) ([]uuid.UUID, error) {
+	var ids []uuid.UUID
+	err := b.NewQuery(`SELECT COALESCE(array_agg(id ORDER BY id), '{}'::uuid[])
+		FROM invoices WHERE client_id = {:client}::uuid
+		  AND status IN ('blocked', 'ready_for_review')`).
+		Bind(dbx.Params{"client": clientID}).WithContext(ctx).Row(&ids)
+	return ids, err
+}
+
 // Recalculate reloads the invoice, its charges/placements/rules/template,
 // recomputes placement amounts, missing items, status, billing/due dates and
 // persists them. fill, patch and the billing run call it.

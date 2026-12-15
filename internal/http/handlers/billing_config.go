@@ -45,6 +45,7 @@ func registerBillingConfig(e *echo.Echo, d *db.DB) {
 	settings := repository.SettingsRepo{}
 	ruleSets := repository.RuleSets{}
 	templates := repository.Templates{}
+	invoices := repository.Invoices{}
 
 	// ------------------------------------------------------------- settings
 	e.GET("/settings", func(c *echo.Context) error {
@@ -97,16 +98,29 @@ func registerBillingConfig(e *echo.Echo, d *db.DB) {
 			return apperr.Validation(ferrs)
 		}
 		var out *repository.RuleSet
+		var openIDs []uuid.UUID
 		err = d.WithTx(c.Request().Context(), func(tx *db.Tx) error {
 			var err error
 			out, err = ruleSets.Put(c.Request().Context(), tx.X, id, in.TemplateID, rules)
-			return err
+			if err != nil {
+				return err
+			}
+			if openIDs, err = invoices.OpenIDsForClient(c.Request().Context(), tx.X, id); err != nil {
+				return err
+			}
+			for _, invID := range openIDs {
+				if err := invoices.Recalculate(c.Request().Context(), tx.X, invID); err != nil {
+					return err
+				}
+			}
+			return nil
 		})
 		if err != nil {
 			return mapBillingErr(err)
 		}
-		// TODO(invoice phase): re-evaluate the client's open invoices and emit
-		// a `changed {resource: invoices, ids}` event (and clients) after a save.
+		emitChanged(c.Request().Context(), d, "clients", id)
+		emitChanged(c.Request().Context(), d, "invoices", openIDs...)
+		emitChanged(c.Request().Context(), d, "dashboard")
 		return c.JSON(http.StatusOK, out)
 	})
 
@@ -139,6 +153,7 @@ func registerBillingConfig(e *echo.Echo, d *db.DB) {
 		if err != nil {
 			return mapBillingErr(err)
 		}
+		emitChanged(c.Request().Context(), d, "templates", out.ID)
 		return c.JSON(http.StatusCreated, out)
 	})
 	e.GET("/invoice-templates/catalog", func(c *echo.Context) error {
@@ -212,6 +227,7 @@ func registerBillingConfig(e *echo.Echo, d *db.DB) {
 		if err != nil {
 			return mapBillingErr(err)
 		}
+		emitChanged(c.Request().Context(), d, "templates", out.ID)
 		return c.JSON(http.StatusOK, out)
 	})
 	e.DELETE("/invoice-templates/:id", func(c *echo.Context) error {
@@ -228,15 +244,29 @@ func registerBillingConfig(e *echo.Echo, d *db.DB) {
 				if inUse.Default {
 					return apperr.Conflict("in_use", "The default template cannot be deleted")
 				}
+				details := []inUseDetail{}
+				if inUse.Clients > 0 {
+					details = append(details, inUseDetail{Resource: "clients", Count: inUse.Clients})
+				}
+				if inUse.OpenInvoices > 0 {
+					details = append(details, inUseDetail{Resource: "invoices", Count: inUse.OpenInvoices})
+				}
+				msg := "This template is used by a client rule set"
+				if inUse.Clients == 0 {
+					msg = "This template is used by an open invoice"
+				} else if inUse.OpenInvoices > 0 {
+					msg = "This template is in use"
+				}
 				return &apperr.Error{
 					Status:  http.StatusConflict,
 					Code:    "in_use",
-					Message: "This template is used by a client rule set",
-					Details: []inUseDetail{{Resource: "clients", Count: inUse.Clients}},
+					Message: msg,
+					Details: details,
 				}
 			}
 			return mapErr(err)
 		}
+		emitChanged(c.Request().Context(), d, "templates", id)
 		return c.NoContent(http.StatusNoContent)
 	})
 }

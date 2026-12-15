@@ -66,6 +66,16 @@ func (BillingRuns) Get(ctx context.Context, b dbx.Builder, id uuid.UUID) (*Billi
 	return one[BillingRun](ctx, b, billingRunSelect+" WHERE id = {:id}", dbx.Params{"id": id})
 }
 
+// Latest returns the newest billing run, or nil when none exists.
+func (BillingRuns) Latest(ctx context.Context, b dbx.Builder) (*BillingRun, error) {
+	run, err := one[BillingRun](ctx, b,
+		billingRunSelect+" ORDER BY created_at DESC, id DESC LIMIT 1", dbx.Params{})
+	if errors.Is(err, ErrNotFound) {
+		return nil, nil
+	}
+	return run, err
+}
+
 // Live returns the currently queued or running run, or nil when none is live.
 func (BillingRuns) Live(ctx context.Context, b dbx.Builder) (*uuid.UUID, error) {
 	var id uuid.UUID

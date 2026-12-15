@@ -345,6 +345,67 @@ func TestTemplateCatalog(t *testing.T) {
 	}
 }
 
+func TestClientRulesSaveReevaluatesOpenInvoices(t *testing.T) {
+	e := setup(t)
+	mkDefaultTemplate(t, e)
+	_, c := e.do(t, "POST", "/clients", `{"name":"Acme","fee_percentage":"15"}`)
+	client := c["id"].(string)
+	invID := sqlInsertID(t, e, `INSERT INTO invoices (client_id, kind, status)
+		VALUES ($1,'manual','blocked') RETURNING id`, client)
+	// With no rules configured the open invoice is blocked (client_setup missing).
+	st, m := e.do(t, "PUT", "/clients/"+client+"/rules", `{"rules":[]}`)
+	if st != 200 {
+		t.Fatalf("save rules %d %v", st, m)
+	}
+	var status, missing string
+	if err := e.db.SQL.QueryRow(`SELECT status::text, missing::text FROM invoices WHERE id = $1`, invID).
+		Scan(&status, &missing); err != nil {
+		t.Fatal(err)
+	}
+	if status != "ready_for_review" || missing != "[]" {
+		t.Fatalf("invoice after rules save: status=%s missing=%s, want ready_for_review []", status, missing)
+	}
+}
+
+func TestTemplateDelete_OpenInvoiceInUse(t *testing.T) {
+	e := setup(t)
+	if st, m := e.do(t, "POST", "/invoice-templates",
+		`{"name":"Default","body_html":"<p>d</p>","fields":[]}`); st != 201 {
+		t.Fatalf("default template %d %v", st, m)
+	}
+	st, other := e.do(t, "POST", "/invoice-templates",
+		`{"name":"Other","body_html":"<p>o</p>","fields":[]}`)
+	if st != 201 {
+		t.Fatalf("other template %d %v", st, other)
+	}
+	otherID := other["id"].(string)
+	_, c := e.do(t, "POST", "/clients", `{"name":"Acme","fee_percentage":"10"}`)
+	client := c["id"].(string)
+	invID := sqlInsertID(t, e, `INSERT INTO invoices (client_id, kind, status, template_id)
+		VALUES ($1,'manual','blocked',$2) RETURNING id`, client, otherID)
+
+	st, m := e.do(t, "DELETE", "/invoice-templates/"+otherID, "")
+	if st != 409 || errCode(m) != "in_use" {
+		t.Fatalf("delete template in use by open invoice: %d %v", st, m)
+	}
+	details, _ := m["error"].(map[string]any)["details"].([]any)
+	found := false
+	for _, raw := range details {
+		d := raw.(map[string]any)
+		if d["resource"] == "invoices" && d["count"].(float64) == 1 {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("in_use details = %v, want invoices count 1", details)
+	}
+	// Once the invoice is no longer open the guard does not block it.
+	sqlExec(t, e, `UPDATE invoices SET status = 'paid', template_id = NULL WHERE id = $1`, invID)
+	if st, m := e.do(t, "DELETE", "/invoice-templates/"+otherID, ""); st != 204 {
+		t.Fatalf("delete after invoice closed: %d %v", st, m)
+	}
+}
+
 func TestTemplatePreview_SampleAndInvoiceID(t *testing.T) {
 	e := setup(t)
 	st, m := e.do(t, "POST", "/invoice-templates/preview",

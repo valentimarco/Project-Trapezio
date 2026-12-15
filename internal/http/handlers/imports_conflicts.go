@@ -31,23 +31,164 @@ import (
 	"gyver/internal/telemetry"
 )
 
+// conflictOwnerOut is the contract's ConflictOwner: what a conflict is about,
+// in names (from the matches, so it also works for entities the import will
+// create).
+type conflictOwnerOut struct {
+	Label         string     `json:"label"`
+	ClientID      *uuid.UUID `json:"client_id"`
+	ClientName    *string    `json:"client_name"`
+	CandidateName *string    `json:"candidate_name"`
+	SignedAt      *string    `json:"signed_at"`
+	StartedAt     *string    `json:"started_at"`
+}
+
 // conflictOut is one row of GET /imports/:id/conflicts. options passes
 // through verbatim (json.RawMessage), never as a wrapper object.
 type conflictOut struct {
-	ID            uuid.UUID       `db:"id" json:"id"`
-	Kind          string          `db:"kind" json:"kind"`
-	Entity        string          `db:"entity" json:"entity"`
-	EntityID      *uuid.UUID      `db:"entity_id" json:"entity_id"`
-	RecordSeq     *int64          `db:"record_seq" json:"record_seq"`
-	ImportMatchID *uuid.UUID      `db:"import_match_id" json:"import_match_id"`
-	Field         string          `db:"field" json:"field"`
-	DbValue       *string         `db:"db_value" json:"db_value"`
-	FileValue     *string         `db:"file_value" json:"file_value"`
-	Options       json.RawMessage `db:"options" json:"options"`
-	ChosenValue   *string         `db:"chosen_value" json:"chosen_value"`
-	SourceRows    []int32         `db:"source_rows" json:"source_rows"`
-	Decision      *string         `db:"decision" json:"decision"`
-	DecidedAt     *time.Time      `db:"decided_at" json:"decided_at"`
+	ID            uuid.UUID        `db:"id" json:"id"`
+	Kind          string           `db:"kind" json:"kind"`
+	Entity        string           `db:"entity" json:"entity"`
+	EntityID      *uuid.UUID       `db:"entity_id" json:"entity_id"`
+	RecordSeq     *int64           `db:"record_seq" json:"record_seq"`
+	ImportMatchID *uuid.UUID       `db:"import_match_id" json:"import_match_id"`
+	Field         string           `db:"field" json:"field"`
+	DbValue       *string          `db:"db_value" json:"db_value"`
+	FileValue     *string          `db:"file_value" json:"file_value"`
+	Options       json.RawMessage  `db:"options" json:"options"`
+	ChosenValue   *string          `db:"chosen_value" json:"chosen_value"`
+	SourceRows    []int32          `db:"source_rows" json:"source_rows"`
+	Decision      *string          `db:"decision" json:"decision"`
+	DecidedAt     *time.Time       `db:"decided_at" json:"decided_at"`
+	Owner         conflictOwnerOut `json:"owner"`
+}
+
+// conflictRow is the query row: conflictOut's columns plus the owner-derived
+// columns computed by conflictOwnerSelect.
+type conflictRow struct {
+	ID                 uuid.UUID       `db:"id"`
+	Kind               string          `db:"kind"`
+	Entity             string          `db:"entity"`
+	EntityID           *uuid.UUID      `db:"entity_id"`
+	RecordSeq          *int64          `db:"record_seq"`
+	ImportMatchID      *uuid.UUID      `db:"import_match_id"`
+	Field              string          `db:"field"`
+	DbValue            *string         `db:"db_value"`
+	FileValue          *string         `db:"file_value"`
+	Options            json.RawMessage `db:"options"`
+	ChosenValue        *string         `db:"chosen_value"`
+	SourceRows         []int32         `db:"source_rows"`
+	Decision           *string         `db:"decision"`
+	DecidedAt          *time.Time      `db:"decided_at"`
+	OwnerClientID      *uuid.UUID      `db:"owner_client_id"`
+	OwnerClientName    *string         `db:"owner_client_name"`
+	OwnerCandidateName *string         `db:"owner_candidate_name"`
+	OwnerSignedAt      *string         `db:"owner_signed_at"`
+	OwnerStartedAt     *string         `db:"owner_started_at"`
+	OwnerAMName        *string         `db:"owner_am_name"`
+}
+
+// conflictOwnerSelect computes each conflict's owner from its record or
+// match: the existing entity when linked/created, else the import match id
+// (for a client the import creates), and the names from the database or the
+// match attributes/source display.
+const conflictOwnerSelect = `SELECT c.id, c.import_job_id, c.kind::text AS kind, c.entity::text AS entity, c.entity_id,
+		c.record_seq, c.import_match_id, c.field, c.db_value, c.file_value,
+		COALESCE(c.options, 'null'::jsonb) AS options,
+		c.chosen_value, c.source_rows, c.decision::text AS decision, c.decided_at,
+		COALESCE(r.client_id, cm.matched_id, cm.id) AS owner_client_id,
+		COALESCE(cli.name, NULLIF(cm.attributes->>'name', ''), cm.source_display) AS owner_client_name,
+		COALESCE(NULLIF(btrim(cand.first_name || ' ' || cand.last_name), ''),
+			NULLIF(btrim(COALESCE(km.attributes->>'first_name', '') || ' ' ||
+				COALESCE(km.attributes->>'last_name', '')), ''),
+			km.source_display) AS owner_candidate_name,
+		CASE WHEN r.kind::text = 'placement' THEN NULLIF(r.data->>'placement.signed_at', '') END AS owner_signed_at,
+		CASE WHEN r.kind::text = 'subscription' THEN NULLIF(r.data->>'subscription.started_at', '') END AS owner_started_at,
+		am.source_display AS owner_am_name
+	FROM import_conflicts c
+	LEFT JOIN import_records r ON r.import_job_id = c.import_job_id AND r.seq = c.record_seq
+	LEFT JOIN import_matches cm0 ON cm0.id = CASE
+		WHEN c.record_seq IS NOT NULL THEN r.client_match_id
+		WHEN c.entity::text = 'client' THEN c.import_match_id END
+	LEFT JOIN import_matches cm ON cm.id = CASE
+		WHEN cm0.decision::text = 'merge' THEN cm0.merged_into ELSE cm0.id END
+	LEFT JOIN clients cli ON cli.id = COALESCE(r.client_id, cm.matched_id)
+	LEFT JOIN import_matches km0 ON km0.id = CASE
+		WHEN c.record_seq IS NOT NULL AND r.kind::text = 'placement' THEN r.candidate_match_id
+		WHEN c.entity::text = 'candidate' THEN c.import_match_id END
+	LEFT JOIN import_matches km ON km.id = CASE
+		WHEN km0.decision::text = 'merge' THEN km0.merged_into ELSE km0.id END
+	LEFT JOIN candidates cand ON cand.id = km.matched_id
+	LEFT JOIN import_matches am ON am.id = CASE
+		WHEN c.entity::text = 'account_manager' THEN c.import_match_id END`
+
+const conflictSelectCols = `id, kind, entity, entity_id, record_seq, import_match_id, field,
+	db_value, file_value, options, chosen_value, source_rows, decision, decided_at,
+	owner_client_id, owner_client_name, owner_candidate_name, owner_signed_at,
+	owner_started_at, owner_am_name`
+
+func ownerLabel(entity string, r conflictRow) string {
+	deref := func(p *string) string {
+		if p == nil {
+			return ""
+		}
+		return *p
+	}
+	clientName := deref(r.OwnerClientName)
+	candidateName := deref(r.OwnerCandidateName)
+	base := ""
+	switch entity {
+	case "client":
+		base = clientName
+	case "candidate":
+		base = candidateName
+	case "account_manager":
+		base = deref(r.OwnerAMName)
+	}
+	if base == "" {
+		switch {
+		case candidateName != "" && clientName != "":
+			base = candidateName + " @ " + clientName
+		case candidateName != "":
+			base = candidateName
+		case clientName != "":
+			base = clientName
+		case deref(r.OwnerAMName) != "":
+			base = deref(r.OwnerAMName)
+		default:
+			base = entity
+		}
+	}
+	month := func(s string) string {
+		if len(s) >= 7 {
+			return s[:7]
+		}
+		return s
+	}
+	if s := deref(r.OwnerSignedAt); s != "" {
+		base += " · signed " + month(s)
+	} else if s := deref(r.OwnerStartedAt); s != "" {
+		base += " · started " + month(s)
+	}
+	return base
+}
+
+func (r conflictRow) out() conflictOut {
+	return conflictOut{
+		ID: r.ID, Kind: r.Kind, Entity: r.Entity, EntityID: r.EntityID,
+		RecordSeq: r.RecordSeq, ImportMatchID: r.ImportMatchID, Field: r.Field,
+		DbValue: r.DbValue, FileValue: r.FileValue, Options: r.Options,
+		ChosenValue: r.ChosenValue, SourceRows: r.SourceRows,
+		Decision: r.Decision, DecidedAt: r.DecidedAt,
+		Owner: conflictOwnerOut{
+			Label:         ownerLabel(r.Entity, r),
+			ClientID:      r.OwnerClientID,
+			ClientName:    r.OwnerClientName,
+			CandidateName: r.OwnerCandidateName,
+			SignedAt:      r.OwnerSignedAt,
+			StartedAt:     r.OwnerStartedAt,
+		},
+	}
 }
 
 // blockedReasonCount is one entry of the summary's blocked list.
@@ -103,19 +244,26 @@ func (h importHandlers) listConflicts(c *echo.Context) error {
 		if !contains(conflictKinds, s) {
 			return apperr.BadRequest("unknown kind " + s)
 		}
-		where += " AND kind::text = {:kind}"
+		where += " AND kind = {:kind}"
 		params["kind"] = s
 	}
 	if s := c.QueryParam("entity"); s != "" {
 		if !contains(conflictEntities, s) {
 			return apperr.BadRequest("unknown entity " + s)
 		}
-		where += " AND entity::text = {:entity}"
+		where += " AND entity = {:entity}"
 		params["entity"] = s
+	}
+	if clientID, err := uuidQuery(c, "client_id"); err != nil {
+		return err
+	} else if clientID != nil {
+		where += " AND owner_client_id = {:client}::uuid"
+		params["client"] = *clientID
 	}
 
 	out := repository.List[conflictOut]{Items: []conflictOut{}}
-	if err := h.db.X.NewQuery(`SELECT count(*) FROM import_conflicts WHERE ` + where).
+	with := "WITH base AS (" + conflictOwnerSelect + ") "
+	if err := h.db.X.NewQuery(with + `SELECT count(*) FROM base WHERE ` + where).
 		Bind(params).WithContext(ctx).Row(&out.Total); err != nil {
 		return err
 	}
@@ -123,15 +271,16 @@ func (h importHandlers) listConflicts(c *echo.Context) error {
 	for k, v := range params {
 		bound[k] = v
 	}
-	err = h.db.X.NewQuery(`SELECT id, kind::text AS kind, entity::text AS entity, entity_id,
-			record_seq, import_match_id, field, db_value, file_value, COALESCE(options, 'null'::jsonb) AS options,
-			chosen_value, source_rows, decision::text AS decision, decided_at
-		FROM import_conflicts WHERE ` + where + `
-		ORDER BY entity::text, kind::text, record_seq NULLS LAST, import_match_id, field
+	var rows []conflictRow
+	err = h.db.X.NewQuery(with + `SELECT ` + conflictSelectCols + ` FROM base WHERE ` + where + `
+		ORDER BY entity, kind, record_seq NULLS LAST, import_match_id, field
 		LIMIT {:limit} OFFSET {:offset}`).
-		Bind(bound).WithContext(ctx).All(&out.Items)
+		Bind(bound).WithContext(ctx).All(&rows)
 	if err != nil {
 		return err
+	}
+	for _, r := range rows {
+		out.Items = append(out.Items, r.out())
 	}
 	if out.Items == nil {
 		out.Items = []conflictOut{}

@@ -28,6 +28,7 @@ func Register(e *echo.Echo, h *Hub, d *db.DB) {
 	e.GET("/events/jobs/:id", JobSSEHandler(h, d))
 	e.GET("/notifications", listNotifications(d))
 	e.POST("/notifications/:id/read", markRead(d))
+	e.POST("/notifications/read-all", markAllRead(d))
 }
 
 func writeEvent(w http.ResponseWriter, rc *http.ResponseController, ev Event) error {
@@ -43,6 +44,23 @@ func writeEvent(w http.ResponseWriter, rc *http.ResponseController, ev Event) er
 	return rc.Flush()
 }
 
+// lastEventID reads the replay cursor: the Last-Event-ID header wins over
+// the last_event_id query parameter (which lets a browser EventSource pass it
+// on its first connection). Anything not a UUID means a full replay.
+func lastEventID(c *echo.Context) *uuid.UUID {
+	v := c.Request().Header.Get("Last-Event-ID")
+	if v == "" {
+		v = c.QueryParam("last_event_id")
+	}
+	if v == "" {
+		return nil
+	}
+	if id, err := uuid.Parse(v); err == nil {
+		return &id
+	}
+	return nil
+}
+
 // SSEHandler streams notifications (replayed from Last-Event-ID, then live) and progress events.
 func SSEHandler(h *Hub, d *db.DB) echo.HandlerFunc {
 	return func(c *echo.Context) error {
@@ -56,13 +74,7 @@ func SSEHandler(h *Hub, d *db.DB) echo.HandlerFunc {
 		}
 
 		// 2. Last-Event-ID; anything that is not a UUID means a full replay.
-		var last *uuid.UUID
-		if v := c.Request().Header.Get("Last-Event-ID"); v != "" {
-			if id, err := uuid.Parse(v); err == nil {
-				last = &id
-			}
-		}
-		replay, err := Since(ctx, d, last)
+		replay, err := Since(ctx, d, lastEventID(c))
 		if err != nil {
 			return err
 		}
@@ -190,6 +202,16 @@ func markRead(d *db.DB) echo.HandlerFunc {
 	}
 }
 
+func markAllRead(d *db.DB) echo.HandlerFunc {
+	return func(c *echo.Context) error {
+		if _, err := d.X.NewQuery(`UPDATE notifications SET read_at = now(), updated_at = now()
+			WHERE read_at IS NULL`).WithContext(c.Request().Context()).Execute(); err != nil {
+			return fmt.Errorf("mark all read: %w", err)
+		}
+		return c.NoContent(http.StatusNoContent)
+	}
+}
+
 // JobSSEHandler streams ONE import's pipeline events (gyver_stage and
 // gyver_progress): replayed from the notifications store for that
 // import_job_id (progress is transient and not stored), then live from the
@@ -208,13 +230,7 @@ func JobSSEHandler(h *Hub, d *db.DB) echo.HandlerFunc {
 			afterSubscribeHook()
 		}
 
-		var last *uuid.UUID
-		if v := c.Request().Header.Get("Last-Event-ID"); v != "" {
-			if lid, err := uuid.Parse(v); err == nil {
-				last = &lid
-			}
-		}
-		replay, err := SinceForJob(ctx, d, id, last)
+		replay, err := SinceForJob(ctx, d, id, lastEventID(c))
 		if err != nil {
 			return err
 		}

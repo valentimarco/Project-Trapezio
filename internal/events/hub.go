@@ -145,6 +145,9 @@ func (h *Hub) listen(ctx context.Context) error {
 	if _, err := conn.Exec(ctx, "LISTEN "+channelProgress); err != nil {
 		return fmt.Errorf("listen: %w", err)
 	}
+	if _, err := conn.Exec(ctx, "LISTEN "+channelChanged); err != nil {
+		return fmt.Errorf("listen: %w", err)
+	}
 	h.once.Do(func() { close(h.ready) })
 	for {
 		n, err := conn.Conn().WaitForNotification(ctx)
@@ -173,5 +176,12 @@ func (h *Hub) handle(ctx context.Context, channel, payload string) {
 		}
 	case channelProgress:
 		h.publish(Event{Kind: "progress", Data: json.RawMessage(payload)})
+	case channelChanged:
+		var changed ChangedEvent
+		if err := json.Unmarshal([]byte(payload), &changed); err != nil || changed.Resource == "" {
+			slog.Warn("events: bad changed event", "payload", payload)
+			return
+		}
+		h.publish(Event{Kind: KindChanged, Data: json.RawMessage(payload)})
 	}
 }
