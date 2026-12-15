@@ -75,7 +75,7 @@ describe('decisionInput', () => {
   })
 
   it('required attributes', () => {
-    expect(requiredCreateAttributes('candidate')).toEqual(['first_name', 'last_name', 'role'])
+    expect(requiredCreateAttributes('candidate')).toEqual(['first_name', 'last_name', 'main_role'])
   })
 
   it('create without attributes carries no attributes key', () => {
@@ -94,7 +94,7 @@ describe('requiredCreateAttributes', () => {
   })
 
   it('candidates need both names and a role', () => {
-    expect(requiredCreateAttributes('candidate')).toEqual(['first_name', 'last_name', 'role'])
+    expect(requiredCreateAttributes('candidate')).toEqual(['first_name', 'last_name', 'main_role'])
   })
 
   it('account managers need nothing', () => {
@@ -118,7 +118,7 @@ describe('createAttributeFields', () => {
       { key: 'last_name', label: 'Last name', input: 'text', required: true },
       { key: 'birth_date', label: 'Birth date', input: 'date', required: false },
       { key: 'nationality', label: 'Nationality', input: 'text', required: false },
-      { key: 'role', label: 'Main role', input: 'text', required: true },
+      { key: 'main_role', label: 'Main role', input: 'text', required: true },
     ])
   })
 
@@ -132,8 +132,8 @@ describe('createAttributeFields', () => {
 
 describe('missingRequired', () => {
   it('names every required key that is absent or blank', () => {
-    expect(missingRequired('candidate', { first_name: 'Mario', last_name: '  ', role: 'Dev' })).toEqual(['last_name'])
-    expect(missingRequired('candidate', {})).toEqual(['first_name', 'last_name', 'role'])
+    expect(missingRequired('candidate', { first_name: 'Mario', last_name: '  ', main_role: 'Dev' })).toEqual(['last_name'])
+    expect(missingRequired('candidate', {})).toEqual(['first_name', 'last_name', 'main_role'])
   })
 
   it('accepts a client with a fee and needs nothing else', () => {
@@ -149,16 +149,16 @@ describe('missingRequired', () => {
 describe('missingCandidateAttributes', () => {
   it('flags a candidate create lacking any of the three, in stable order', () => {
     expect(missingCandidateAttributes(m('M1', { entity: 'candidate', decision: 'create', attributes: {} })))
-      .toEqual(['first_name', 'last_name', 'role'])
+      .toEqual(['first_name', 'last_name', 'main_role'])
     expect(missingCandidateAttributes(m('M1', {
       entity: 'candidate',
       decision: 'create',
       attributes: { first_name: 'Mario', last_name: 'Rossi' },
-    }))).toEqual(['role'])
+    }))).toEqual(['main_role'])
     expect(missingCandidateAttributes(m('M1', {
       entity: 'candidate',
       decision: 'create',
-      attributes: { role: 'Dev' },
+      attributes: { main_role: 'Dev' },
     }))).toEqual(['first_name', 'last_name'])
   })
 
@@ -166,12 +166,12 @@ describe('missingCandidateAttributes', () => {
     expect(missingCandidateAttributes(m('M1', {
       entity: 'candidate',
       decision: 'create',
-      attributes: { first_name: 'Mario', last_name: 'Rossi', role: '  ' },
-    }))).toEqual(['role'])
+      attributes: { first_name: 'Mario', last_name: 'Rossi', main_role: '  ' },
+    }))).toEqual(['main_role'])
     expect(missingCandidateAttributes(m('M1', {
       entity: 'candidate',
       decision: 'create',
-      attributes: { first_name: 'Mario', last_name: 'Rossi', role: 'Dev' },
+      attributes: { first_name: 'Mario', last_name: 'Rossi', main_role: 'Dev' },
     }))).toEqual([])
   })
 
@@ -183,9 +183,9 @@ describe('missingCandidateAttributes', () => {
   })
 
   it('formats the missing attribute labels for the badge and the alert', () => {
-    expect(candidateAttributeLabels(['role'])).toEqual(['main role'])
-    expect(candidateAttributeLabels(['first_name', 'role'])).toEqual(['first name', 'main role'])
-    expect(candidateAttributeLabels(['first_name', 'last_name', 'role'])).toEqual(['first name', 'last name', 'main role'])
+    expect(candidateAttributeLabels(['main_role'])).toEqual(['main role'])
+    expect(candidateAttributeLabels(['first_name', 'main_role'])).toEqual(['first name', 'main role'])
+    expect(candidateAttributeLabels(['first_name', 'last_name', 'main_role'])).toEqual(['first name', 'last name', 'main role'])
   })
 })
 
@@ -220,19 +220,19 @@ describe('prefilledCreateAttributes', () => {
       attributes: {},
     })
     expect(prefilledCreateAttributes(match)).toEqual({ first_name: 'Alberto', last_name: 'Marchetti' })
-    expect('role' in prefilledCreateAttributes(match)).toBe(false)
+    expect('main_role' in prefilledCreateAttributes(match)).toBe(false)
   })
 
   it('keeps attributes already present on the match', () => {
     const match = m('M1', {
       entity: 'candidate',
       source_display: 'Alberto Marchetti',
-      attributes: { first_name: 'Bob', last_name: 'Smith', role: 'Dev', nationality: 'IT' },
+      attributes: { first_name: 'Bob', last_name: 'Smith', main_role: 'Dev', nationality: 'IT' },
     })
     expect(prefilledCreateAttributes(match)).toEqual({
       first_name: 'Bob',
       last_name: 'Smith',
-      role: 'Dev',
+      main_role: 'Dev',
       nationality: 'IT',
     })
   })
@@ -241,12 +241,12 @@ describe('prefilledCreateAttributes', () => {
     const match = m('M1', {
       entity: 'candidate',
       source_display: 'Marco De Luca',
-      attributes: { first_name: 'Mario', role: 'Dev' },
+      attributes: { first_name: 'Mario', main_role: 'Dev' },
     })
     expect(prefilledCreateAttributes(match)).toEqual({
       first_name: 'Mario',
       last_name: 'De Luca',
-      role: 'Dev',
+      main_role: 'Dev',
     })
   })
 

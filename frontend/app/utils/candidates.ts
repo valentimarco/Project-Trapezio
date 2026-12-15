@@ -33,16 +33,16 @@ export function editLoadOutcome(error: unknown): EditLoadOutcome | null {
  * the loaded page only.
  */
 export function isIncompleteCandidate(
-  candidate: { first_name?: string | null; last_name?: string | null; role?: string | null },
+  candidate: { first_name?: string | null; last_name?: string | null; main_role?: string | null },
 ): boolean {
   const blank = (value: string | null | undefined) => value === null || value === undefined || value.trim() === ''
-  return blank(candidate.first_name) || blank(candidate.last_name) || blank(candidate.role)
+  return blank(candidate.first_name) || blank(candidate.last_name) || blank(candidate.main_role)
 }
 
 /**
  * A candidate without a main role: it cannot be matched to a billing rule, so the
  * list flags it. A blank or whitespace-only role counts as none.
  */
-export function hasNoRole(candidate: { role?: string | null }): boolean {
-  return candidate.role === null || candidate.role === undefined || candidate.role.trim() === ''
+export function hasNoRole(candidate: { main_role?: string | null }): boolean {
+  return candidate.main_role === null || candidate.main_role === undefined || candidate.main_role.trim() === ''
 }

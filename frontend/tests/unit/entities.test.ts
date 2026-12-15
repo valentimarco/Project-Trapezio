@@ -93,27 +93,27 @@ describe('candidateInput', () => {
       last_name: ' Rossi  ',
       birth_date: new CalendarDate(1990, 4, 2),
       nationality: '  ',
-      role: '',
+      main_role: '',
     })
-    expect(Object.keys(body).sort()).toEqual(['birth_date', 'first_name', 'last_name', 'nationality', 'role'])
+    expect(Object.keys(body).sort()).toEqual(['birth_date', 'first_name', 'last_name', 'main_role', 'nationality'])
     expect(body).toEqual({
       first_name: 'Mario',
       last_name: 'Rossi',
       birth_date: '1990-04-02',
       nationality: null,
-      role: null,
+      main_role: null,
     })
   })
 
   it('a missing birth date is null and a date string is normalised', () => {
-    expect(candidateInput({ first_name: 'A', last_name: 'B', birth_date: null, nationality: 'IT', role: 'Dev' })).toEqual({
+    expect(candidateInput({ first_name: 'A', last_name: 'B', birth_date: null, nationality: 'IT', main_role: 'Dev' })).toEqual({
       first_name: 'A',
       last_name: 'B',
       birth_date: null,
       nationality: 'IT',
-      role: 'Dev',
+      main_role: 'Dev',
     })
-    expect(candidateInput({ first_name: 'A', last_name: 'B', birth_date: '1990-04-02', nationality: null, role: null }).birth_date)
+    expect(candidateInput({ first_name: 'A', last_name: 'B', birth_date: '1990-04-02', nationality: null, main_role: null }).birth_date)
       .toBe('1990-04-02')
   })
 })

@@ -40,19 +40,19 @@ describe('editLoadOutcome', () => {
 
 describe('isIncompleteCandidate', () => {
   it('flags a missing or blank first name, last name or role', () => {
-    expect(isIncompleteCandidate({ first_name: 'Ada', last_name: 'Rossi', role: 'Dev' })).toBe(false)
-    expect(isIncompleteCandidate({ first_name: 'Ada', last_name: 'Rossi', role: null })).toBe(true)
+    expect(isIncompleteCandidate({ first_name: 'Ada', last_name: 'Rossi', main_role: 'Dev' })).toBe(false)
+    expect(isIncompleteCandidate({ first_name: 'Ada', last_name: 'Rossi', main_role: null })).toBe(true)
     expect(isIncompleteCandidate({ first_name: 'Ada', last_name: 'Rossi' })).toBe(true)
-    expect(isIncompleteCandidate({ first_name: ' ', last_name: 'Rossi', role: 'Dev' })).toBe(true)
-    expect(isIncompleteCandidate({ first_name: 'Ada', last_name: '', role: 'Dev' })).toBe(true)
+    expect(isIncompleteCandidate({ first_name: ' ', last_name: 'Rossi', main_role: 'Dev' })).toBe(true)
+    expect(isIncompleteCandidate({ first_name: 'Ada', last_name: '', main_role: 'Dev' })).toBe(true)
   })
 })
 
 describe('hasNoRole', () => {
   it('is true for a missing, null or blank role only', () => {
-    expect(hasNoRole({ role: null })).toBe(true)
+    expect(hasNoRole({ main_role: null })).toBe(true)
     expect(hasNoRole({})).toBe(true)
-    expect(hasNoRole({ role: '  ' })).toBe(true)
-    expect(hasNoRole({ role: 'Developer' })).toBe(false)
+    expect(hasNoRole({ main_role: '  ' })).toBe(true)
+    expect(hasNoRole({ main_role: 'Developer' })).toBe(false)
   })
 })

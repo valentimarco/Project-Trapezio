@@ -260,7 +260,7 @@ export function createPassthroughHandlers(deps: PassthroughDeps): HttpHandler[] 
       b => [b.first_name, b.last_name].filter(v => typeof v === 'string' && v).join(' '),
       origin,
       (b) => {
-        if (id) candidateRoles.set(id, typeof b.role === 'string' ? b.role : null)
+        if (id) candidateRoles.set(id, typeof b.main_role === 'string' ? b.main_role : null)
       },
     )
     return { name, role: id ? candidateRoles.get(id) ?? null : null }
@@ -275,7 +275,7 @@ export function createPassthroughHandlers(deps: PassthroughDeps): HttpHandler[] 
         joinCandidate(p.candidate_id, origin),
         joinName('account-managers', p.account_manager_id, b => (typeof b.name === 'string' ? b.name : ''), origin),
       ])
-      const role = db.placementRoles?.[p.id] ?? candidate.role ?? null
+      const role = db.placementRoles?.[p.id] ?? p.role ?? candidate.role ?? null
       return {
         ...p,
         client_name: clientName,
@@ -542,6 +542,7 @@ export function createPassthroughHandlers(deps: PassthroughDeps): HttpHandler[] 
       const wantedRole = role.trim().toLowerCase()
       for (const row of listBody.items ?? []) {
         const effective: string | null = db.placementRoles?.[row.id]
+          ?? row.role
           ?? (await joinCandidate(row.candidate_id, origin)).role
           ?? null
         if (effective !== null && effective.trim().toLowerCase() === wantedRole) {
@@ -549,7 +550,8 @@ export function createPassthroughHandlers(deps: PassthroughDeps): HttpHandler[] 
         }
       }
 
-      const { role: _role, ...forwarded } = input ?? {}
+      // The backend now stores the role itself: forward the body untouched.
+      const forwarded = input ?? {}
       const createRes = await realRes(deps, new Request(new URL('/placements', request.url), {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
@@ -558,8 +560,6 @@ export function createPassthroughHandlers(deps: PassthroughDeps): HttpHandler[] 
       if (!createRes) return HttpResponse.error()
       if (!createRes.ok) return relay(createRes, request)
       const created = await createRes.json() as Placement
-      db.placementRoles = { ...(db.placementRoles ?? {}), [created.id]: role }
-      saveDb(db)
       const [decorated] = await decoratePlacements([created], origin)
       return HttpResponse.json(decorated, { status: 201, headers: corsHeaders(request) })
     }),

@@ -69,7 +69,7 @@ export function requiredCreateAttributes(entity: MatchEntity): string[] {
     case 'client':
       return ['fee_percentage']
     case 'candidate':
-      return ['first_name', 'last_name', 'role']
+      return ['first_name', 'last_name', 'main_role']
     case 'account_manager':
       return []
   }
@@ -106,7 +106,7 @@ export function createAttributeFields(entity: MatchEntity): {
           { key: 'last_name', label: 'Last name', input: 'text', required: true },
           { key: 'birth_date', label: 'Birth date', input: 'date', required: false },
           { key: 'nationality', label: 'Nationality', input: 'text', required: false },
-          { key: 'role', label: 'Main role', input: 'text', required: true },
+          { key: 'main_role', label: 'Main role', input: 'text', required: true },
         ]
       case 'account_manager':
         return [
@@ -143,7 +143,7 @@ export function missingCandidateAttributes(match: Match): string[] {
 const CANDIDATE_ATTRIBUTE_LABELS: Record<string, string> = {
   first_name: 'first name',
   last_name: 'last name',
-  role: 'main role',
+  main_role: 'main role',
 }
 
 /** Human labels for the candidate create badge and alert ("first name", "main role"). */

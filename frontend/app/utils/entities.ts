@@ -60,7 +60,7 @@ export interface CandidateForm {
   last_name: string
   birth_date: DateValue | string | null
   nationality: string | null
-  role: string | null
+  main_role: string | null
 }
 
 function nullableText(value: string | null | undefined): string | null {
@@ -79,7 +79,7 @@ export function candidateInput(form: CandidateForm): {
   last_name: string
   birth_date: string | null
   nationality: string | null
-  role: string | null
+  main_role: string | null
 } {
   return {
     first_name: form.first_name.trim(),
@@ -88,7 +88,7 @@ export function candidateInput(form: CandidateForm): {
       ? (isIsoDate(form.birth_date) ? form.birth_date : null)
       : toIsoDate(form.birth_date),
     nationality: nullableText(form.nationality),
-    role: nullableText(form.role),
+    main_role: nullableText(form.main_role),
   }
 }
 

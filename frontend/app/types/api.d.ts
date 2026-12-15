@@ -153,9 +153,13 @@ export interface paths {
         put?: never;
         /**
          * Create a placement
-         * @description `fee_percentage` defaults to the client's. A reference to a missing
-         *     client, candidate or account manager is `422 invalid_reference`; the
-         *     natural key (client, candidate, signed_at) is unique (`409 duplicate`).
+         * @description `role` is required (trimmed, 1..200 characters) and `ral` is required
+         *     and must be greater than 0. `fee_percentage` defaults to the client's.
+         *     A reference to a missing client, candidate or account manager is
+         *     `422 invalid_reference`. The natural key (client, candidate, signed_at)
+         *     is unique, and a candidate cannot have the same role twice at the same
+         *     client (trimmed, case-insensitive): both are `409 duplicate`. Invalid
+         *     role, ral or dates are `422 validation_failed` with field errors.
          */
         post: operations["createPlacement"];
         delete?: never;
@@ -588,7 +592,7 @@ export interface paths {
          *     and its `account_manager` (options are match ids); subscription
          *     `amount`, `renewal_day`, `cancelled_at`; client `courtesy_emails`,
          *     `requires_po`, `fee_percentage` (within_file only); candidate
-         *     `birth_date`, `nationality`, `role`; account manager `email`; and the
+         *     `birth_date`, `nationality`, `main_role`; account manager `email`; and the
          *     **names**: `client.name`, `account_manager.name` (a spelling) and
          *     `candidate.name`, whose value is the JSON text of
          *     `{"first_name","last_name"}` (one choice for a swapped split).
@@ -851,6 +855,11 @@ export interface components {
             name: string;
             fee_percentage: components["schemas"]["Percent"];
             billing_config: components["schemas"]["BillingConfig"];
+            rules_configured: boolean;
+            /** Format: uuid */
+            template_id: string | null;
+            /** Format: uuid */
+            created_by_import_id: string | null;
             /** Format: date-time */
             created_at: string;
             /** Format: date-time */
@@ -872,7 +881,7 @@ export interface components {
             last_name: string;
             birth_date: components["schemas"]["Date"] | null;
             nationality: string | null;
-            role: string | null;
+            main_role: string | null;
             /** Format: date-time */
             created_at: string;
             /** Format: date-time */
@@ -884,7 +893,7 @@ export interface components {
             /** Format: date */
             birth_date?: string | null;
             nationality?: string | null;
-            role?: string | null;
+            main_role?: string | null;
         };
         CandidateList: {
             items: components["schemas"]["Candidate"][];
@@ -927,6 +936,12 @@ export interface components {
             end_date: components["schemas"]["Date"] | null;
             ral: components["schemas"]["Money"] | null;
             fee_percentage: components["schemas"]["Percent"];
+            /** @description Effective role: the placement's own role, falling back to the candidate's main role when the placement has none. */
+            role: string | null;
+            client_name: string;
+            /** @description first_name last_name */
+            candidate_name: string;
+            account_manager_name: string;
             /** Format: date-time */
             created_at: string;
             /** Format: date-time */
@@ -948,6 +963,9 @@ export interface components {
              * @description Not before start_date.
              */
             end_date?: string | null;
+            /** @description Required on POST (trimmed, 1..200 characters). Optional on PUT: omitted keeps the stored role; when present it must be non-blank and at most 200 characters. */
+            role?: string;
+            /** @description Required and greater than 0 on create. On update, omitted or null clears it, otherwise it must be greater than 0; at most 2 decimals. */
             ral?: components["schemas"]["MoneyInput"] | null;
             /** @description Omitted on create, copied from the client; omitted on update, kept. */
             fee_percentage?: components["schemas"]["PercentInput"] | null;
@@ -989,7 +1007,51 @@ export interface components {
             total: number;
         };
         /** @enum {string} */
-        InvoiceStatus: "blocked" | "ready_for_review" | "issued";
+        InvoiceStatus: "blocked" | "ready_for_review" | "issued" | "paid";
+        /** @enum {string} */
+        InputKind: "text" | "money" | "percent" | "date" | "email" | "int";
+        MissingItem: {
+            key: string;
+            /** @enum {string} */
+            kind: "owned_field" | "invoice_field" | "client_setup";
+            label: string;
+            input: components["schemas"]["InputKind"] | null;
+            source: null | {
+                /** @enum {string} */
+                entity: "placement" | "client" | "candidate" | "subscription";
+                /** Format: uuid */
+                id: string;
+                field: string;
+            };
+            /** Format: uuid */
+            rule_id: string | null;
+            current_value: string | null;
+        };
+        CalculationExplanation: {
+            base: components["schemas"]["Money"] | null;
+            percentage: components["schemas"]["Percent"] | null;
+            text: string;
+        };
+        Delivery: {
+            /** @enum {string} */
+            status: "not_sent" | "queued" | "sent" | "failed";
+            /** Format: email */
+            to: string | null;
+            cc: string[];
+            /** Format: date-time */
+            attempted_at: string | null;
+            /** Format: date-time */
+            sent_at: string | null;
+            error: string | null;
+        };
+        RuleCheck: {
+            /** Format: uuid */
+            rule_id: string | null;
+            /** @enum {string} */
+            type: "courtesy_copies" | "require_external_id" | "payment_terms" | "billing_date" | "require_po" | "client_configured";
+            passed: boolean;
+            message: string;
+        };
         InvoiceCharge: {
             /** Format: uuid */
             id: string;
@@ -999,8 +1061,13 @@ export interface components {
             placement_id: string | null;
             /** Format: uuid */
             subscription_id: string | null;
+            /** @enum {string} */
+            source: "placement" | "subscription" | "manual";
             description: string;
-            amount: components["schemas"]["Money"];
+            amount: components["schemas"]["Money"] | null;
+            calculation: components["schemas"]["CalculationExplanation"] | null;
+            overridden: boolean;
+            audit_reason: string | null;
             /** Format: date-time */
             created_at: string;
             /** Format: date-time */
@@ -1011,17 +1078,28 @@ export interface components {
             id: string;
             /** Format: uuid */
             client_id: string;
+            client_name: string;
             number: string | null;
             /** @enum {string} */
             kind: "subscription" | "placement" | "both" | "manual";
             status: components["schemas"]["InvoiceStatus"];
+            billing_date: components["schemas"]["Date"] | null;
+            due_date: components["schemas"]["Date"] | null;
             period_start: components["schemas"]["Date"] | null;
             period_end: components["schemas"]["Date"] | null;
             po_number: string | null;
-            /** @description What blocks the invoice (free-form entries). */
-            missing_fields: unknown[];
+            /** Format: uuid */
+            template_id: string | null;
+            fields: {
+                [key: string]: string;
+            };
+            missing: components["schemas"]["MissingItem"][];
+            rule_checks: components["schemas"]["RuleCheck"][];
+            delivery: components["schemas"]["Delivery"];
             /** Format: date-time */
             issued_at: string | null;
+            paid_at: components["schemas"]["Date"] | null;
+            overdue: boolean;
             notes: string | null;
             audit_reason: string | null;
             /**
@@ -1029,7 +1107,11 @@ export interface components {
              * @description The import that recorded this invoice as already issued.
              */
             import_job_id: string | null;
+            /** Format: uuid */
+            billing_run_id: string | null;
             total: components["schemas"]["Money"];
+            /** Format: date-time */
+            calculated_at: string | null;
             /** @description Only on `GET /invoices/{id}`. */
             charges?: components["schemas"]["InvoiceCharge"][];
             /** Format: date-time */
@@ -1150,7 +1232,7 @@ export interface components {
          * @description A catalog field a column maps to; `extra` keeps the value unmapped, `ignore` drops it.
          * @enum {string}
          */
-        Target: "client.name" | "client.fee_percentage" | "client.courtesy_emails" | "client.requires_po" | "candidate.full_name" | "candidate.first_name" | "candidate.last_name" | "candidate.birth_date" | "candidate.nationality" | "candidate.role" | "account_manager.name" | "account_manager.email" | "placement.signed_at" | "placement.start_date" | "placement.end_date" | "placement.ral" | "placement.fee_percentage" | "placement.fee_amount" | "placement.fee_invoiced" | "invoice.number" | "invoice.issued_at" | "subscription.amount" | "subscription.renewal_day" | "subscription.started_at" | "subscription.cancelled_at" | "extra" | "ignore";
+        Target: "client.name" | "client.fee_percentage" | "client.courtesy_emails" | "client.requires_po" | "candidate.full_name" | "candidate.first_name" | "candidate.last_name" | "candidate.birth_date" | "candidate.nationality" | "candidate.main_role" | "account_manager.name" | "account_manager.email" | "placement.signed_at" | "placement.start_date" | "placement.end_date" | "placement.ral" | "placement.fee_percentage" | "placement.fee_amount" | "placement.fee_invoiced" | "invoice.number" | "invoice.issued_at" | "subscription.amount" | "subscription.renewal_day" | "subscription.started_at" | "subscription.cancelled_at" | "extra" | "ignore";
         /** @enum {string} */
         Parser: "text" | "int" | "money" | "percent" | "date" | "bool" | "email_list" | "full_name";
         /**
@@ -1307,7 +1389,7 @@ export interface components {
          * @description Values the file carries for the entity (filled by resolve and the
          *     diff) plus what the user set. Client: `fee_percentage` (string),
          *     `name`, `courtesy_emails` (string[]), `requires_po`; candidate:
-         *     `first_name`, `last_name`, `birth_date`, `nationality`, `role`;
+         *     `first_name`, `last_name`, `birth_date`, `nationality`, `main_role`;
          *     account manager: `name`, `email`.
          */
         MatchAttributes: {
@@ -1401,7 +1483,7 @@ export interface components {
              * @example account_manager
              * @example client.name
              * @example candidate.name
-             * @example candidate.role
+             * @example candidate.main_role
              */
             field: string;
             /** @description db_vs_file only. */
@@ -1568,6 +1650,8 @@ export interface operations {
             query?: {
                 /** @description Case-insensitive substring search on the name (a candidate matches in either name order). */
                 q?: components["parameters"]["Q"];
+                /** @description `true`: only clients whose rules were never configured. */
+                rules_missing?: boolean;
                 limit?: components["parameters"]["Limit"];
                 offset?: components["parameters"]["Offset"];
             };
@@ -1960,6 +2044,8 @@ export interface operations {
                 candidate_id?: string;
                 /** @description `true` lists only the active placements (the `active_placements` view). */
                 active?: boolean;
+                /** @description `true` lists only placements whose start date has been reached and that have no invoice charge yet. */
+                unbilled?: boolean;
                 limit?: components["parameters"]["Limit"];
                 offset?: components["parameters"]["Offset"];
             };
@@ -2216,6 +2302,14 @@ export interface operations {
             query?: {
                 client_id?: string;
                 status?: components["schemas"]["InvoiceStatus"];
+                /** @description `true`: only `issued` invoices whose `due_date` is before today. */
+                overdue?: boolean;
+                /** @description `true`: only invoices with at least one missing item. */
+                has_missing?: boolean;
+                /** @description Filter on `delivery.status`. */
+                delivery_status?: "not_sent" | "queued" | "sent" | "failed";
+                /** @description Case-insensitive search on client name and invoice number. */
+                q?: string;
                 limit?: components["parameters"]["Limit"];
                 offset?: components["parameters"]["Offset"];
             };
@@ -2225,7 +2319,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description A page of invoices */
+            /** @description A page of invoices, open ones oldest billing date first, then the rest newest first */
             200: {
                 headers: {
                     [name: string]: unknown;

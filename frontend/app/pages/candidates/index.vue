@@ -178,12 +178,12 @@ const columns: TableColumn<Candidate>[] = [
     cell: ({ row }) => row.original.nationality ?? '—',
   },
   {
-    accessorKey: 'role',
+    accessorKey: 'main_role',
     header: 'Main role',
-    accessorFn: (candidate: Candidate) => candidate.role ?? null,
+    accessorFn: (candidate: Candidate) => candidate.main_role ?? null,
     cell: ({ row }) => (hasNoRole(row.original)
       ? h(UBadge, { color: 'warning', variant: 'subtle', label: 'no main role' })
-      : row.original.role),
+      : row.original.main_role),
   },
   {
     id: 'actions',

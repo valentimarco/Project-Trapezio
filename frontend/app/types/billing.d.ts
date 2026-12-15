@@ -228,7 +228,24 @@ export interface paths {
         /** List invoices (without their charges) */
         get: operations["listInvoices"];
         put?: never;
-        /** Create an invoice by hand */
+        /**
+         * Create an invoice by hand
+         * @description Creates an invoice for the client from the candidates to bill and,
+         *     optionally, the client's monthly subscription: the `kind` is
+         *     `placement` with only placements, `subscription` with only the
+         *     subscription, `both` with both, and `manual` (no lines) with neither.
+         *     It renders with the client's template (the client rule set's
+         *     `template_id`, else the default template). `missing` is computed as
+         *     for any invoice: a `client:<id>:rules` `client_setup` item when the
+         *     client has no saved rules, one `fields.<key>` `invoice_field` item for
+         *     every required template field, and a `placement:<id>:ral`
+         *     `owned_field` item for every billed candidate whose RAL is still
+         *     unknown. Status is `blocked` when anything is missing, else
+         *     `ready_for_review`. A placement that does not belong to the client or
+         *     is already on an invoice is `422` (`details`: FieldError with
+         *     `field` = `placement_ids`); `include_subscription` is `422` when the
+         *     client has no `active` subscription.
+         */
         post: operations["createInvoice"];
         delete?: never;
         options?: never;
@@ -566,7 +583,16 @@ export interface paths {
         /** List placements, with the names of what they reference */
         get: operations["listPlacements"];
         put?: never;
-        /** Create a placement by hand */
+        /**
+         * Create a placement by hand
+         * @description Used only for special cases (placements normally come from imports).
+         *     A candidate may be placed at the same client several times, but each
+         *     placement needs a different role. `ral` is required and must be
+         *     greater than 0; `fee_percentage` defaults to the client's. A
+         *     duplicate role for the same candidate at the same client is
+         *     `409 duplicate` (trimmed, case-insensitive). Invalid references or
+         *     invalid ral/role/dates are `422` with field errors.
+         */
         post: operations["createPlacementWithRole"];
         delete?: never;
         options?: never;
@@ -581,7 +607,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Active subscriptions with no invoice charge for the period */
+        /**
+         * Active subscriptions with no invoice charge for the period
+         * @description Active subscriptions that have no invoice charge for that period.
+         */
         get: operations["listSubscriptionsDue"];
         put?: never;
         post?: never;
@@ -598,7 +627,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Blocked invoices grouped by the account manager of their placements */
+        /**
+         * Blocked invoices grouped by the account manager of their placements
+         * @description Blocked invoices grouped by the account manager of their placements.
+         */
         get: operations["listChaseList"];
         put?: never;
         post?: never;
@@ -1076,7 +1108,6 @@ export interface components {
         InvoiceCreateInput: {
             /** Format: uuid */
             client_id: string;
-            /** Format: date */
             billing_date?: components["schemas"]["Date"] | null;
             /** @description The candidates to bill, one `placement` charge each. */
             placement_ids?: string[];
@@ -1268,8 +1299,6 @@ export interface components {
         };
         /** @description Non-negative, at most 2 decimals (never rounded). */
         MoneyInput: string | number;
-        /** @description 0–100, at most 2 decimals. */
-        PercentInput: string | number;
         BillingConfig: {
             courtesy_emails?: string[];
             /** @enum {string} */
@@ -1290,11 +1319,19 @@ export interface components {
             end_date: components["schemas"]["Date"] | null;
             ral: components["schemas"]["Money"] | null;
             fee_percentage: components["schemas"]["Percent"];
+            /** @description Effective role: the placement's own role, falling back to the candidate's main role when the placement has none. */
+            role: string | null;
+            client_name: string;
+            /** @description first_name last_name */
+            candidate_name: string;
+            account_manager_name: string;
             /** Format: date-time */
             created_at: string;
             /** Format: date-time */
             updated_at: string;
         };
+        /** @description 0–100, at most 2 decimals. */
+        PercentInput: string | number;
         /** @enum {string} */
         ConflictKind: "db_vs_file" | "within_file";
         /** @enum {string} */
@@ -1326,7 +1363,7 @@ export interface components {
              * @example account_manager
              * @example client.name
              * @example candidate.name
-             * @example candidate.role
+             * @example candidate.main_role
              */
             field: string;
             /** @description db_vs_file only. */

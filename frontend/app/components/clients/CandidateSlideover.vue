@@ -32,7 +32,7 @@ const queryCache = useQueryCache()
 const toast = useToast()
 const confirm = useConfirm()
 
-const form = reactive({ first_name: '', last_name: '', nationality: '', role: '' })
+const form = reactive({ first_name: '', last_name: '', nationality: '', main_role: '' })
 const birthDate = shallowRef<CalendarDate | null>(null)
 const errors = ref<Record<string, string>>({})
 const saving = ref(false)
@@ -43,7 +43,7 @@ function seed(): void {
   form.first_name = candidate?.first_name ?? ''
   form.last_name = candidate?.last_name ?? ''
   form.nationality = candidate?.nationality ?? ''
-  form.role = candidate?.role ?? ''
+  form.main_role = candidate?.main_role ?? ''
   birthDate.value = fromIsoDate(candidate?.birth_date)
   errors.value = {}
 }
@@ -72,7 +72,7 @@ function validate(): boolean {
   else if (lastName.length > 200) errors.value.last_name = 'At most 200 characters'
 
   if (form.nationality.trim().length > 100) errors.value.nationality = 'At most 100 characters'
-  if (form.role.trim().length > 200) errors.value.role = 'At most 200 characters'
+  if (form.main_role.trim().length > 200) errors.value.main_role = 'At most 200 characters'
 
   return Object.keys(errors.value).length === 0
 }
@@ -91,7 +91,7 @@ async function save(): Promise<void> {
         last_name: form.last_name,
         birth_date: birthDate.value,
         nationality: form.nationality,
-        role: form.role,
+        main_role: form.main_role,
       }),
     }))
     queryCache.invalidateQueries({ key: qk.candidates.all as EntryKey })
@@ -168,8 +168,8 @@ async function remove(): Promise<void> {
           <UFormField label="Nationality" name="nationality" :error="errors.nationality">
             <UInput v-model="form.nationality" maxlength="100" class="w-full" />
           </UFormField>
-          <UFormField label="Main role" name="role" :error="errors.role">
-            <UInput v-model="form.role" maxlength="200" class="w-full" />
+          <UFormField label="Main role" name="main_role" :error="errors.main_role">
+            <UInput v-model="form.main_role" maxlength="200" class="w-full" />
           </UFormField>
         </div>
       </UForm>
