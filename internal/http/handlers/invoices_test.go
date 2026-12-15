@@ -162,6 +162,8 @@ func TestInvoices_GetShapeChargesAndRuleChecks(t *testing.T) {
 		(client_id, candidate_id, account_manager_id, signed_at, start_date, ral, fee_percentage, role)
 		VALUES ($1,$2,$3,'2026-02-20','2026-03-01',NULL,15,'Developer') RETURNING id`,
 		r.client, r.candidate, r.am)
+	sqlExec(t, e, `INSERT INTO billing_runs (id, trigger, status)
+		VALUES ('0198a000-0000-7000-8000-000000000099','import_commit','completed')`)
 	invID := sqlInsertID(t, e, `INSERT INTO invoices
 		(client_id, kind, status, number, po_number, billing_date, due_date, fields, missing,
 		 notes, audit_reason, delivery_status, delivery_to, delivery_cc,

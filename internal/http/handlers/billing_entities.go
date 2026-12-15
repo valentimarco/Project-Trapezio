@@ -269,8 +269,47 @@ func registerSubscriptions(e *echo.Echo, d *db.DB) {
 	})
 }
 
+func mapInvoiceMutationErr(err error, wrongStateMsg string) error {
+	var ife *repository.InvoiceFieldErrors
+	if errors.As(err, &ife) {
+		return apperr.Validation(ife.Fields)
+	}
+	if errors.Is(err, repository.ErrWrongState) {
+		return apperr.Conflict("wrong_state", wrongStateMsg)
+	}
+	if errors.Is(err, repository.ErrNotFound) {
+		return apperr.NotFound("not found")
+	}
+	return mapBillingErr(err)
+}
+
+type invoicePlacementsInput struct {
+	PlacementIDs []uuid.UUID `json:"placement_ids"`
+}
+
 func registerInvoices(e *echo.Echo, d *db.DB) {
 	r := repository.Invoices{}
+	e.POST("/invoices", func(c *echo.Context) error {
+		var in repository.ManualInvoiceInput
+		if err := validate.Bind(c, &in); err != nil {
+			return err
+		}
+		if err := validate.Struct(&in); err != nil {
+			return err
+		}
+		var m *repository.Invoice
+		err := d.WithTx(c.Request().Context(), func(tx *db.Tx) error {
+			var err error
+			m, err = r.CreateManual(c.Request().Context(), tx.X, in)
+			return err
+		})
+		if err != nil {
+			return mapInvoiceMutationErr(err, "Only a blocked or ready-for-review invoice can be changed")
+		}
+		// TODO(events): emit changed {resource: invoices, ids: [id]} and
+		// changed {resource: dashboard} once the events round lands.
+		return c.JSON(http.StatusCreated, m)
+	})
 	e.GET("/invoices", func(c *echo.Context) error {
 		page, err := parsePage(c)
 		if err != nil {
@@ -385,6 +424,56 @@ func registerInvoices(e *echo.Echo, d *db.DB) {
 		}
 		if err != nil {
 			return mapErr(err)
+		}
+		// TODO(events): emit changed {resource: invoices, ids: [id]} and
+		// changed {resource: dashboard} once the events round lands.
+		return c.JSON(http.StatusOK, m)
+	})
+	e.POST("/invoices/:id/placements", func(c *echo.Context) error {
+		id, err := parseID(c)
+		if err != nil {
+			return err
+		}
+		var in invoicePlacementsInput
+		if err := validate.Bind(c, &in); err != nil {
+			return err
+		}
+		if len(in.PlacementIDs) == 0 {
+			return fieldError("placement_ids", "required", "At least one placement is required")
+		}
+		var m *repository.Invoice
+		err = d.WithTx(c.Request().Context(), func(tx *db.Tx) error {
+			var err error
+			m, err = r.AddPlacements(c.Request().Context(), tx.X, id, in.PlacementIDs)
+			return err
+		})
+		if err != nil {
+			return mapInvoiceMutationErr(err, "Only a blocked or ready-for-review invoice can add candidates")
+		}
+		// TODO(events): emit changed {resource: invoices, ids: [id]} and
+		// changed {resource: dashboard} once the events round lands.
+		return c.JSON(http.StatusOK, m)
+	})
+	e.DELETE("/invoices/:id/placements/:placementId", func(c *echo.Context) error {
+		id, err := parseID(c)
+		if err != nil {
+			return err
+		}
+		placementID, err := uuid.Parse(c.Param("placementId"))
+		if err != nil {
+			return apperr.NotFound("The placement is not on this invoice")
+		}
+		var m *repository.Invoice
+		err = d.WithTx(c.Request().Context(), func(tx *db.Tx) error {
+			var err error
+			m, err = r.RemovePlacement(c.Request().Context(), tx.X, id, placementID)
+			return err
+		})
+		if errors.Is(err, repository.ErrNotFound) {
+			return apperr.NotFound("The placement is not on this invoice")
+		}
+		if err != nil {
+			return mapInvoiceMutationErr(err, "Only a blocked or ready-for-review invoice can change its candidates")
 		}
 		// TODO(events): emit changed {resource: invoices, ids: [id]} and
 		// changed {resource: dashboard} once the events round lands.

@@ -3,6 +3,7 @@ package http
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -14,12 +15,14 @@ import (
 	"gyver/internal/db"
 	"gyver/internal/events"
 	"gyver/internal/http/handlers"
+	"gyver/internal/jobs"
 	"gyver/internal/pipeline"
 	"gyver/internal/telemetry"
 	"gyver/internal/upload"
 
 	"github.com/labstack/echo/v5"
 	"github.com/labstack/echo/v5/middleware"
+	"github.com/riverqueue/river"
 )
 
 // Deps holds everything handlers need. Later tasks add fields.
@@ -110,6 +113,20 @@ func NewServer(d Deps) *echo.Echo {
 	}
 	if d.DB != nil {
 		handlers.Register(e, d.DB)
+		var rc *river.Client[*sql.Tx]
+		if d.Importer != nil {
+			rc = d.Importer.River
+		}
+		if rc == nil {
+			var err error
+			rc, err = jobs.New(d.DB, jobs.Config{})
+			if err != nil {
+				slog.Error("init insert-only River client", "err", err)
+			}
+		}
+		if rc != nil {
+			handlers.RegisterBillingRuns(e, d.DB, rc)
+		}
 	}
 	if d.Importer != nil && d.Importer.DB != nil && d.Importer.River != nil {
 		handlers.RegisterImports(e, d.Importer.DB, d.Importer.River, d.Importer.Tel, d.Importer.Store)

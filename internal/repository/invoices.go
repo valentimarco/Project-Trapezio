@@ -5,10 +5,12 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
 	"gyver/internal/db"
+	"gyver/internal/http/validate"
 
 	"github.com/google/uuid"
 	"github.com/pocketbase/dbx"
@@ -183,6 +185,21 @@ func (i Invoice) MarshalJSON() ([]byte, error) {
 	})
 }
 
+// InvoiceFieldErrors carries field-level 422 errors from invoice mutations.
+type InvoiceFieldErrors struct {
+	Fields []validate.FieldError
+}
+
+func (e *InvoiceFieldErrors) Error() string { return "store: invoice validation failed" }
+
+// ManualInvoiceInput is the body of POST /invoices.
+type ManualInvoiceInput struct {
+	ClientID            uuid.UUID   `json:"client_id" validate:"required"`
+	BillingDate         *string     `json:"billing_date" validate:"omitempty,datetime=2006-01-02"`
+	PlacementIDs        []uuid.UUID `json:"placement_ids"`
+	IncludeSubscription bool        `json:"include_subscription"`
+}
+
 // InvoicePatch is the only editable subset of an invoice. Nil fields are left
 // unchanged; an empty string clears the field. AuditReason is mandatory.
 type InvoicePatch struct {
@@ -325,6 +342,17 @@ type evalPlacementRow struct {
 	StartDate     *time.Time       `db:"start_date"`
 	SignedAt      time.Time        `db:"signed_at"`
 	CandidateName string           `db:"candidate_name"`
+}
+
+// TemplateForClient resolves the template an invoice for the client uses: the
+// client rule set's template when set, else the default template (nil when
+// neither exists).
+func (r Invoices) TemplateForClient(ctx context.Context, b dbx.Builder, clientID uuid.UUID) (*InvoiceTemplate, error) {
+	ruleSet, err := (RuleSets{}).Get(ctx, b, clientID)
+	if err != nil {
+		return nil, err
+	}
+	return r.resolveTemplate(ctx, b, nil, ruleSet.TemplateID)
 }
 
 func (r Invoices) resolveTemplate(ctx context.Context, b dbx.Builder, explicit, ruleTemplate *uuid.UUID) (*InvoiceTemplate, error) {
@@ -470,9 +498,259 @@ func (r Invoices) Delete(ctx context.Context, b dbx.Builder, id uuid.UUID) error
 	return ErrWrongState
 }
 
+func kindForCharges(charges []InvoiceCharge) string {
+	placements, subscriptions := false, false
+	for _, ch := range charges {
+		switch ch.Source {
+		case "placement":
+			placements = true
+		case "subscription":
+			subscriptions = true
+		}
+	}
+	switch {
+	case placements && subscriptions:
+		return "both"
+	case placements:
+		return "placement"
+	case subscriptions:
+		return "subscription"
+	}
+	return "manual"
+}
+
+type placementLine struct {
+	ID            uuid.UUID        `db:"id"`
+	ClientID      uuid.UUID        `db:"client_id"`
+	CandidateName string           `db:"candidate_name"`
+	RAL           *decimal.Decimal `db:"ral"`
+	FeePercentage decimal.Decimal  `db:"fee_percentage"`
+}
+
+func loadPlacementLine(ctx context.Context, b dbx.Builder, id uuid.UUID) (*placementLine, error) {
+	return one[placementLine](ctx, b, `SELECT p.id, p.client_id, p.ral, p.fee_percentage,
+		ca.first_name || ' ' || ca.last_name AS candidate_name
+		FROM placements p JOIN candidates ca ON ca.id = p.candidate_id WHERE p.id = {:id}`,
+		dbx.Params{"id": id})
+}
+
+// validationPlacementLines dedupes ids, checks they belong to the client and
+// carry no invoice charge at all, and returns the lines to bill.
+func validationPlacementLines(ctx context.Context, b dbx.Builder, clientID uuid.UUID, ids []uuid.UUID) ([]placementLine, []validate.FieldError, error) {
+	seen := map[uuid.UUID]bool{}
+	out := make([]placementLine, 0, len(ids))
+	var ferrs []validate.FieldError
+	for _, pid := range ids {
+		if seen[pid] {
+			continue
+		}
+		seen[pid] = true
+		line, err := loadPlacementLine(ctx, b, pid)
+		if errors.Is(err, ErrNotFound) {
+			ferrs = append(ferrs, validate.FieldError{
+				Field: "placement_ids", Rule: "invalid_reference",
+				Message: fmt.Sprintf("Placement %s is not a placement of this client", pid),
+			})
+			continue
+		}
+		if err != nil {
+			return nil, nil, err
+		}
+		if line.ClientID != clientID {
+			ferrs = append(ferrs, validate.FieldError{
+				Field: "placement_ids", Rule: "invalid_reference",
+				Message: fmt.Sprintf("Placement %s is not a placement of this client", pid),
+			})
+			continue
+		}
+		var charged bool
+		if err := b.NewQuery(`SELECT EXISTS (SELECT 1 FROM invoice_charges WHERE placement_id = {:id})`).
+			WithContext(ctx).Bind(dbx.Params{"id": pid}).Row(&charged); err != nil {
+			return nil, nil, err
+		}
+		if charged {
+			ferrs = append(ferrs, validate.FieldError{
+				Field: "placement_ids", Rule: "duplicate",
+				Message: fmt.Sprintf("Placement %s is already on an invoice", pid),
+			})
+			continue
+		}
+		out = append(out, *line)
+	}
+	return out, ferrs, nil
+}
+
+func insertPlacementCharge(ctx context.Context, b dbx.Builder, invoiceID uuid.UUID, line placementLine) error {
+	amount, calc := FeeAmount(line.RAL, line.FeePercentage)
+	var amountArg, calcArg any
+	if amount != nil {
+		amountArg = *amount
+	}
+	if calc != nil {
+		calcArg = *calc
+	}
+	_, err := b.NewQuery(`INSERT INTO invoice_charges
+		(invoice_id, placement_id, source, description, amount, calculation)
+		VALUES ({:inv}, {:pl}, 'placement', {:desc}, {:amount}, {:calc})`).
+		WithContext(ctx).Bind(dbx.Params{
+		"inv": invoiceID, "pl": line.ID,
+		"desc":   "Success fee · " + line.CandidateName,
+		"amount": amountArg, "calc": calcArg,
+	}).Execute()
+	return err
+}
+
+func insertSubscriptionCharge(ctx context.Context, b dbx.Builder, invoiceID, subscriptionID uuid.UUID, amount decimal.Decimal) error {
+	_, err := b.NewQuery(`INSERT INTO invoice_charges
+		(invoice_id, subscription_id, source, description, amount)
+		VALUES ({:inv}, {:sub}, 'subscription', 'Monthly subscription', {:amount})`).
+		WithContext(ctx).Bind(dbx.Params{"inv": invoiceID, "sub": subscriptionID, "amount": amount}).Execute()
+	return err
+}
+
+// CreateManual creates an invoice by hand from the chosen placements and/or
+// the client's active subscription, then recalculates it.
+func (r Invoices) CreateManual(ctx context.Context, b dbx.Builder, in ManualInvoiceInput) (*Invoice, error) {
+	var billing *time.Time
+	if in.BillingDate != nil {
+		t, err := time.Parse(dateLayout, *in.BillingDate)
+		if err != nil {
+			return nil, &InvoiceFieldErrors{Fields: []validate.FieldError{{
+				Field: "billing_date", Rule: "datetime", Message: "must be a date formatted YYYY-MM-DD",
+			}}}
+		}
+		billing = &t
+	}
+	var clientExists bool
+	if err := b.NewQuery("SELECT EXISTS (SELECT 1 FROM clients WHERE id = {:id})").
+		WithContext(ctx).Bind(dbx.Params{"id": in.ClientID}).Row(&clientExists); err != nil {
+		return nil, err
+	}
+	if !clientExists {
+		return nil, &RefError{Field: "client_id"}
+	}
+	placements, ferrs, err := validationPlacementLines(ctx, b, in.ClientID, in.PlacementIDs)
+	if err != nil {
+		return nil, err
+	}
+	var sub *Subscription
+	if in.IncludeSubscription {
+		s, err := one[Subscription](ctx, b, `SELECT * FROM subscriptions
+			WHERE client_id = {:client} AND status = 'active'
+			ORDER BY started_at DESC, id LIMIT 1`, dbx.Params{"client": in.ClientID})
+		switch {
+		case errors.Is(err, ErrNotFound):
+			ferrs = append(ferrs, validate.FieldError{
+				Field: "include_subscription", Rule: "not_found",
+				Message: "The client has no active subscription",
+			})
+		case err != nil:
+			return nil, err
+		default:
+			sub = s
+		}
+	}
+	if len(ferrs) > 0 {
+		return nil, &InvoiceFieldErrors{Fields: ferrs}
+	}
+	tmpl, err := r.TemplateForClient(ctx, b, in.ClientID)
+	if err != nil {
+		return nil, err
+	}
+	if tmpl == nil {
+		return nil, &InvoiceFieldErrors{Fields: []validate.FieldError{{
+			Field: "template_id", Rule: "required", Message: "No invoice template is available",
+		}}}
+	}
+	kind := "manual"
+	switch {
+	case len(placements) > 0 && sub != nil:
+		kind = "both"
+	case len(placements) > 0:
+		kind = "placement"
+	case sub != nil:
+		kind = "subscription"
+	}
+	var id uuid.UUID
+	if err := b.NewQuery(`INSERT INTO invoices
+		(client_id, kind, billing_date, template_id)
+		VALUES ({:client}, {:kind}::invoice_kind, {:billing}::date, {:tpl})
+		RETURNING id`).WithContext(ctx).Bind(dbx.Params{
+		"client": in.ClientID, "kind": kind, "billing": billing, "tpl": tmpl.ID,
+	}).Row(&id); err != nil {
+		return nil, err
+	}
+	for _, line := range placements {
+		if err := insertPlacementCharge(ctx, b, id, line); err != nil {
+			return nil, err
+		}
+	}
+	if sub != nil {
+		if err := insertSubscriptionCharge(ctx, b, id, sub.ID, sub.Amount); err != nil {
+			return nil, err
+		}
+	}
+	if err := r.Recalculate(ctx, b, id); err != nil {
+		return nil, err
+	}
+	return r.Get(ctx, b, id)
+}
+
+// AddPlacements adds placement charges to an open invoice and recalculates it.
+func (r Invoices) AddPlacements(ctx context.Context, b dbx.Builder, invoiceID uuid.UUID, placementIDs []uuid.UUID) (*Invoice, error) {
+	inv, err := r.getRaw(ctx, b, invoiceID)
+	if err != nil {
+		return nil, err
+	}
+	if inv.Status != "blocked" && inv.Status != "ready_for_review" {
+		return nil, ErrWrongState
+	}
+	placements, ferrs, err := validationPlacementLines(ctx, b, inv.ClientID, placementIDs)
+	if err != nil {
+		return nil, err
+	}
+	if len(ferrs) > 0 {
+		return nil, &InvoiceFieldErrors{Fields: ferrs}
+	}
+	for _, line := range placements {
+		if err := insertPlacementCharge(ctx, b, invoiceID, line); err != nil {
+			return nil, err
+		}
+	}
+	if err := r.Recalculate(ctx, b, invoiceID); err != nil {
+		return nil, err
+	}
+	return r.Get(ctx, b, invoiceID)
+}
+
+// RemovePlacement removes the placement's charge from an open invoice and
+// recalculates it.
+func (r Invoices) RemovePlacement(ctx context.Context, b dbx.Builder, invoiceID, placementID uuid.UUID) (*Invoice, error) {
+	inv, err := r.getRaw(ctx, b, invoiceID)
+	if err != nil {
+		return nil, err
+	}
+	if inv.Status != "blocked" && inv.Status != "ready_for_review" {
+		return nil, ErrWrongState
+	}
+	res, err := b.NewQuery(`DELETE FROM invoice_charges
+		WHERE invoice_id = {:inv} AND placement_id = {:pl}`).
+		WithContext(ctx).Bind(dbx.Params{"inv": invoiceID, "pl": placementID}).Execute()
+	if err != nil {
+		return nil, err
+	}
+	if n, err := res.RowsAffected(); err == nil && n == 0 {
+		return nil, ErrNotFound
+	}
+	if err := r.Recalculate(ctx, b, invoiceID); err != nil {
+		return nil, err
+	}
+	return r.Get(ctx, b, invoiceID)
+}
+
 // Recalculate reloads the invoice, its charges/placements/rules/template,
 // recomputes placement amounts, missing items, status, billing/due dates and
-// persists them. fill, patch and (later) the billing run call it.
+// persists them. fill, patch and the billing run call it.
 func (r Invoices) Recalculate(ctx context.Context, b dbx.Builder, id uuid.UUID) error {
 	inv, err := r.getRaw(ctx, b, id)
 	if err != nil {
@@ -523,12 +801,14 @@ func (r Invoices) Recalculate(ctx context.Context, b dbx.Builder, id uuid.UUID) 
 		due = *ev.DueDate
 	}
 	if _, err := b.NewQuery(`UPDATE invoices SET
+		kind = {:kind}::invoice_kind,
 		missing = {:missing}, status = {:status}::invoice_status,
 		billing_date = {:billing}, due_date = {:due}, calculated_at = {:now}, updated_at = now()
 		WHERE id = {:id}`).
 		WithContext(ctx).Bind(dbx.Params{
-		"id": id, "missing": db.JSONB[[]MissingItem]{V: missing},
-		"status": ev.Status, "billing": billing, "due": due, "now": time.Now().UTC(),
+		"id": id, "kind": kindForCharges(charges),
+		"missing": db.JSONB[[]MissingItem]{V: missing},
+		"status":  ev.Status, "billing": billing, "due": due, "now": time.Now().UTC(),
 	}).Execute(); err != nil {
 		return err
 	}

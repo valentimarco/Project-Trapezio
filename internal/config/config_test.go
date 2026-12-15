@@ -33,6 +33,21 @@ func TestLoad_Defaults(t *testing.T) {
 	if c.MigrationsDir != "./migrations" {
 		t.Errorf("MigrationsDir = %q, want ./migrations", c.MigrationsDir)
 	}
+	if c.BillingRunAfterImport {
+		t.Error("BillingRunAfterImport should default false")
+	}
+}
+
+func TestLoad_BillingRunAfterImportOverride(t *testing.T) {
+	t.Setenv("DATABASE_URL", "postgres://x")
+	t.Setenv("BILLING_RUN_AFTER_IMPORT", "true")
+	c, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !c.BillingRunAfterImport {
+		t.Error("BillingRunAfterImport should be true")
+	}
 }
 
 func TestLoad_DBMaxConnsOverride(t *testing.T) {

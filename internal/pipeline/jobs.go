@@ -21,6 +21,7 @@ import (
 	"github.com/riverqueue/river/riverdriver/riverdatabasesql"
 	"github.com/riverqueue/river/rivertype"
 
+	"gyver/internal/billing"
 	"gyver/internal/config"
 	"gyver/internal/db"
 	"gyver/internal/jobs"
@@ -363,6 +364,8 @@ func Register(ws *river.Workers, deps *Deps) []*river.PeriodicJob {
 	river.AddWorker(ws, watchdogWorker{deps: deps})
 	river.AddWorker(ws, retentionWorker{deps: deps})
 	river.AddWorker(ws, tusCleanupWorker{deps: deps})
+	billing.Register(ws, deps.DB)
+	// TODO(schedule): daily cron for the billing run's schedule trigger.
 	return []*river.PeriodicJob{
 		river.NewPeriodicJob(
 			river.PeriodicInterval(WatchdogInterval),

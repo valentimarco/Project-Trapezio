@@ -54,6 +54,10 @@ type Config struct {
 	// (see db.Open); the default must cover the default queue's 10 workers
 	// plus the chunks queue plus headroom.
 	DBMaxConns int `env:"DB_MAX_CONNS" envDefault:"32"`
+
+	// BillingRunAfterImport enqueues a billing run (trigger import_commit)
+	// when an import commit completes. Off by default (decision 5).
+	BillingRunAfterImport bool `env:"BILLING_RUN_AFTER_IMPORT" envDefault:"false"`
 }
 
 // Load parses the environment into a Config.
