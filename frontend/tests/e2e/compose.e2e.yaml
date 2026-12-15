@@ -107,7 +107,6 @@ services:
       - "13000:3000"
     environment:
       NUXT_PUBLIC_API_URL: http://localhost:18080
-      NUXT_PUBLIC_MOCK_BILLING: "false"
       NUXT_PUBLIC_POSTHOG_KEY: ""
 
 volumes:

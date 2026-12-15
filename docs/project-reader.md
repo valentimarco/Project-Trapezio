@@ -2,7 +2,7 @@
 
 Read this first. It explains what Gyver is, what is built, how the data is modelled, and why the work is split into asynchronous stages. Source of truth for the HTTP shapes stays in the two OpenAPI files; the code is the truth for everything else. Last updated 2026-12-15.
 
-Contents: 1. What it is · 2. Status · 3. Architecture · 4. Data model · 5. Breaking the problem: async and the import pipeline · 6. Billing · 7. Events · 8. Frontend · 9. Contracts and the mock · 10. Running and testing · 11. Decisions and their reasons · 12. Open items · 13. Glossary
+Contents: 1. What it is · 2. Status · 3. Architecture · 4. Data model · 5. Breaking the problem: async and the import pipeline · 6. Billing · 7. Events · 8. Frontend · 9. Contracts · 10. Running and testing · 11. Decisions and their reasons · 12. Open items · 13. Glossary
 
 ---
 
@@ -37,9 +37,9 @@ Two rules shape everything:
 | Billing run (the calculation), manual invoices, add/remove candidates | **Done** |
 | Preview, PDF (stored), issue without email, paid flag | **Done** |
 | Reports (subscriptions due, chase list), dashboard, `changed` events, read-all, `clients_created` | **Done** |
-| Frontend (all pages) | **Done**, running against a **mock** of the billing contract plus the real API for entities and imports |
+| Frontend (all pages) | **Done**, running against the real backend (the browser mock layer was removed) |
 | Backend E2E with real `curl` (223 checks) | **Done**; the scripts and the report are kept locally, outside git, in `.opencode/plan/e2e/` and `.opencode/plan/2026-12-15-backend-e2e-report.md` |
-| Frontend on the real billing backend (P8) | **Mostly done**: the wire names are switched (`main_role`, placement `role`, types regenerated). With `NUXT_PUBLIC_MOCK_BILLING=false` all pages load and the flows tried through the browser work (import, send, calculate now, new invoice, add candidate, manual placement). Still to do: make mock-off the compose default, remove the mock layers, delete the demo buttons |
+| Frontend on the real billing backend (P8) | **Done**: the mock layer is gone, the frontend talks only to the Go API. Still missing in the backend: the four invoice-line endpoints (add, edit, delete, reset a charge), so those buttons in the invoice editor answer 404 |
 | Invoice line editing (override an amount, reset it, manual lines) | **Not built** (the frontend shows the actions, the backend has no endpoints yet) |
 | Email delivery | **Out of scope** (Send = issue: number plus stored PDF, delivery stays `not_sent`) |
 | Daily scheduled billing run | **TODO** (marked `TODO(schedule)` in `internal/pipeline/jobs.go`) |
@@ -279,7 +279,7 @@ Delivery: the writer inserts the notification in its transaction and calls `pg_n
 
 ## 8. Frontend
 
-Nuxt 4 SPA, **Nuxt UI 4 defaults only** (no custom design system), Pinia plus Pinia Colada for server state, MSW for the mock. Folder `frontend/`.
+Nuxt 4 SPA, **Nuxt UI 4 defaults only** (no custom design system), Pinia plus Pinia Colada for server state. Folder `frontend/`.
 
 | Page | What it does |
 |---|---|
@@ -294,20 +294,18 @@ Nuxt 4 SPA, **Nuxt UI 4 defaults only** (no custom design system), Pinia plus Pi
 
 Shared building blocks (`components/shared`): `DataTable` (sortable on the loaded page, row click, optional chevron), `ListToolbar`, `ListSearch`, `PageHeader`. Conventions: every list page uses them so pages feel identical; money and percentages stay strings; the route holds filter and page state.
 
-## 9. Contracts and the mock
+## 9. Contracts
 
 There are **two OpenAPI files**:
 
 - `openapi.yaml`: the API the backend served before billing (entities, imports, events). Still the base.
 - `openapi.billing.yaml`: the **billing contract**, written first and used by the frontend before the backend existed. Paths and schemas carry `x-modifies` notes naming what they change in `openapi.yaml`. The backend now implements it (see section 2).
 
-Because the billing backend arrived after the frontend, the browser runs a **mock** (MSW, `frontend/app/mocks`, switched by `NUXT_PUBLIC_MOCK_BILLING`): it **owns** the new billing paths, **decorates** real clients and placements without logic, and passes everything else (entities, imports, events) through to the real API. Two documented exceptions let the mock compute: invoices created by `POST /invoices` (derived from the template and submitted values) and the RAL arithmetic on them. The mock keeps its state in `localStorage` ("Reset mock data" in the sidebar clears it).
-
-**Switching over (P8).** The wire names are already switched on `main`: `role` became `main_role` on candidates (and `candidate.main_role` as an import target and match attribute), and placements carry their own `role`, sent by the placement form and stored by the backend. The two sides must be deployed together: a frontend from before this change and a backend after it (or the reverse) disagree on exactly those fields. To run the real billing backend, rebuild all images and set `NUXT_PUBLIC_MOCK_BILLING=false`.
+The billing contract was written first and the frontend was built against a browser mock of it. That mock (MSW) has been removed: the frontend now calls the Go API directly. `role` became `main_role` on candidates (and `candidate.main_role` as an import target and match attribute), and placements carry their own `role`.
 
 ## 10. Running and testing
 
-- **Dev stack**: `docker compose up -d` runs postgres, migrate, api (:8080), worker, frontend dev server with hot reload (:3000, mock on) and ollama. `compose.yaml` builds `frontend/Dockerfile.dev`.
+- **Dev stack**: `docker compose up -d` runs postgres, migrate, api (:8080), worker, frontend dev server with hot reload (:3000) and ollama. `compose.yaml` builds `frontend/Dockerfile.dev`.
 - **Go tests** need the compose Postgres (`dbtest` clones a template database per test; it never touches the dev data). Run Go only inside Docker, e.g. `docker run --rm --network host -v "$PWD":/src -w /src -v gyver-gomod:/go/pkg/mod -e GOFLAGS=-buildvcs=false golang:1.27 go test ./...`.
 - **Frontend**: `bun run test` (vitest) and `bun run typecheck`, also through Docker (`oven/bun:1`).
 - **Backend E2E**: bash and curl scripts that build the image, start an isolated stack (own Postgres on its own port, LLM pointed at a dead address, plan supplied through `PUT /plan`) and run the full flow, including SSE capture and replay checks. Results: 223 checks, 0 failing.
@@ -329,7 +327,7 @@ Because the billing backend arrived after the frontend, the browser runs a **moc
 
 ## 12. Open items
 
-- Make mock-off the dev default and remove the mock layers resource by resource; delete the demo "Accept all" buttons (`grep -rn 'TODO(demo)' frontend`).
+- Delete the demo "Accept all" buttons (`grep -rn 'TODO(demo)' frontend`). Implement the four invoice-line endpoints (`POST/PUT/DELETE /invoices/{id}/charges[/{chargeId}]`, `POST .../reset`) that the invoice editor calls.
 - Invoice line editing: override an amount (with audit reason), reset it, manual lines.
 - Email delivery (SMTP, delivery job, `invoice_sent` notifications; the enum values already exist).
 - Daily scheduled billing run.

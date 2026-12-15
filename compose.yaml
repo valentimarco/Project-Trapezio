@@ -84,7 +84,6 @@ services:
     environment:
       HOME: /tmp
       NUXT_PUBLIC_API_URL: http://localhost:8080
-      NUXT_PUBLIC_MOCK_BILLING: "true"
       NUXT_PUBLIC_POSTHOG_KEY: ${POSTHOG_API_KEY:-}
       NUXT_PUBLIC_POSTHOG_HOST: ${POSTHOG_HOST:-https://eu.i.posthog.com}
 

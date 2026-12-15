@@ -15,8 +15,7 @@ import { useInvoiceActionError, useInvoiceWrite } from '~/composables/useInvoice
  * badge and a row menu (Edit / Reset override / Remove for manual lines /
  * Remove candidate for placement lines) plus an "Add candidate" footer
  * button opening the placement picker. Every action is disabled unless
- * `editLines` is allowed, and adding candidates needs an invoice the mock
- * created (the others answer `409 mock_not_scripted`).
+ * `editLines` is allowed.
  */
 const props = defineProps<{
   invoice: Invoice

@@ -141,8 +141,8 @@ export const useEventsStore = defineStore('events', () => {
 
   /**
    * Routes one event and returns the actions to apply (toasts already
-   * dropped for replays). `{ live: true }` forces the fresh path — the
-   * mock emitter uses it, so scripted events always surface.
+   * dropped for replays). `{ live: true }` forces the fresh path: the
+   * event is never treated as a replay and does not move the last-seen cursor.
    *
    * `{ history: true }` marks a per-import stream's history: the event is
    * always a replay (no toasts, invalidations and bookkeeping kept,
@@ -156,9 +156,9 @@ export const useEventsStore = defineStore('events', () => {
     if (e.type === 'notification') {
       if (!history) {
         replay = opts.live !== true && lastSeenId.value !== null && e.id <= lastSeenId.value
-        // Only real stream frames move the persisted id: `live` events come
-        // from the mock layer with scripted ids that could sort above the
-        // server's UUIDv7s and poison every later replay check.
+        // Only real stream frames move the persisted id: a `live` event may
+        // carry an id that is not from the server's UUIDv7 sequence and
+        // would poison every later replay check.
         if (opts.live !== true && (lastSeenId.value === null || e.id > lastSeenId.value)) {
           lastSeenId.value = e.id
           persistLastSeenId(e.id)

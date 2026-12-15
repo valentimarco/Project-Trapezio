@@ -10,7 +10,7 @@ import { qk } from '~/utils/queryKeys'
  *
  * The ids come from the import's `clients_created` notification (or its
  * report). Each created client is loaded through the billing client, so
- * the mock's `rules_configured` decoration decides whether it still needs
+ * the client's `rules_configured` decides whether it still needs
  * the setup: a client whose rules are saved disappears from the alert when
  * the saved-rules mutation invalidates `qk.clients.*`. A client that cannot
  * be loaded is not listed — its name is unknown, so there is nothing to

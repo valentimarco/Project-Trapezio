@@ -38,15 +38,9 @@
     "@playwright/test": "^1.66.0",
     "@vue/test-utils": "^2.6.0",
     "happy-dom": "^21.0.4",
-    "msw": "^3.0.10",
     "openapi-typescript": "^7.13.0",
     "typescript": "^5",
     "vitest": "^5.1.2",
     "vue-tsc": "^3.4.1"
-  },
-  "msw": {
-    "workerDirectory": [
-      "public"
-    ]
   }
 }

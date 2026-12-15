@@ -8,8 +8,7 @@ import { useInvoiceActionError, useInvoiceWrite } from '~/composables/useInvoice
  * Add or edit a line: description, amount (normalized through
  * `normalizeDecimalInput`, kept a string) and a required audit reason.
  * Add posts `POST /invoices/{id}/charges`; Edit puts
- * `PUT /invoices/{id}/charges/{chargeId}`. Every 409 (the mock's
- * `mock_not_scripted` included) is a toast with the server's message; the
+ * `PUT /invoices/{id}/charges/{chargeId}`. Every 409 is a toast with the server's message; the
  * page keeps the last invoice the backend returned.
  */
 const props = defineProps<{

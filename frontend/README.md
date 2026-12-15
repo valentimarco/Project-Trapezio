@@ -47,12 +47,8 @@ docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD":/repo -w /repo
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `NUXT_PUBLIC_API_URL` | `http://localhost:8080` | Base URL of the Go API. |
-| `NUXT_PUBLIC_MOCK_BILLING` | `"false"` | When `"true"`, the mock layer fakes only the BILLING paths (`/dashboard`, `/invoices`, `/invoice-templates`, `/clients/{id}/rules`, `/billing-runs`, `/notifications/read*`, …); clients, notifications and placements are decorated pass-throughs to the real API. The env value arrives as a boolean in the Nuxt runtime config, and the code normalises it with `String(...) === 'true'`. Set to `"true"` in compose. **Keep it `"true"`**: flipping it to `"false"` today breaks billing pages and Home's invoice sources (or shows old-shape data), and every real client reads as needing billing rules, because the backend has not shipped the billing API yet. |
 | `NUXT_PUBLIC_POSTHOG_KEY` | *(empty)* | PostHog project key; analytics stay off while empty. |
 | `NUXT_PUBLIC_POSTHOG_HOST` | `https://eu.i.posthog.com` | PostHog host. |
-
-While mock billing is on, the sidebar's **Mock billing** badge opens a menu with
-**Reset mock data** (restores the seeded mock db and reloads the page).
 
 ## End-to-end smoke
 

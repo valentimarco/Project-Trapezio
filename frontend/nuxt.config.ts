@@ -19,7 +19,6 @@ export default defineNuxtConfig({
   runtimeConfig: {
     public: {
       apiUrl: 'http://localhost:8080',
-      mockBilling: 'false',
       posthogKey: '',
       posthogHost: 'https://eu.i.posthog.com',
     },

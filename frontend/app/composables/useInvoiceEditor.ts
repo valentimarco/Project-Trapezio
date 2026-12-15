@@ -30,8 +30,7 @@ export function useInvoiceWrite(): (invoice: Invoice) => void {
 /**
  * One failed invoice action: a `wrong_state` refetches the invoice (and
  * tells the user the backend's new status in the invoice's own words), every
- * other error is an error toast with the server's own message (a mock
- * `409 mock_not_scripted` included).
+ * other error is an error toast with the server's own message.
  */
 export function useInvoiceActionError(invoiceId: MaybeRefOrGetter<string>): (error: unknown) => void {
   const toast = useToast()

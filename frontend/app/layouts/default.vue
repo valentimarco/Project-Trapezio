@@ -11,8 +11,8 @@ import { qk } from '~/utils/queryKeys'
  */
 const { billing, unwrap } = useApi()
 
-// The needs-you counts behind the sidebar's badges. Until the billing API
-// exists (Task 6's mocks) this query errors: no badges, no crash, no toast.
+// The needs-you counts behind the sidebar's badges. If the query errors there
+// are no badges: no crash, no toast.
 const { data: dashboard } = useQuery({
   key: qk.dashboard,
   query: () => unwrap(billing.GET('/dashboard')),
@@ -42,7 +42,6 @@ const events = useEventsStore()
 
       <template #footer="{ collapsed }">
         <ConnectionBadge v-if="!collapsed" :state="events.connection" />
-        <MockBadge v-if="!collapsed" />
         <UColorModeButton />
       </template>
     </UDashboardSidebar>
