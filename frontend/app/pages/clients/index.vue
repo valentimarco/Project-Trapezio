@@ -43,6 +43,16 @@ const rulesMissing = computed<boolean>({
   },
 })
 
+/** The major filter, as tabs like the invoices page: all clients or the ones missing rules. */
+const filterTab = computed({
+  get: () => (rulesMissing.value ? 'rules_missing' : 'all'),
+  set: (value: string | number) => { rulesMissing.value = value === 'rules_missing' },
+})
+const filterTabs = [
+  { label: 'All', value: 'all' },
+  { label: 'Rules missing', value: 'rules_missing' },
+]
+
 const extra = computed<Record<string, unknown>>(() => (rulesMissing.value ? { rules_missing: true } : {}))
 
 const initialQ = typeof route.query.q === 'string' ? route.query.q : ''
@@ -201,7 +211,9 @@ const columns: TableColumn<Client>[] = [
     <template #header>
       <PageHeader title="Clients" :count="total" />
       <ListToolbar>
-        <USwitch v-model="rulesMissing" label="Rules missing" />
+        <template #left>
+          <UTabs v-model="filterTab" :items="filterTabs" :content="false" />
+        </template>
         <ListSearch v-model="q" placeholder="Search name…" />
       </ListToolbar>
     </template>
