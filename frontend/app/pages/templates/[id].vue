@@ -16,7 +16,7 @@ import {
 
 /**
  * Template editor (wireframe *Template · editor*), top to bottom: the title
- * bar (name, default, save), the UEditor with the custom fields and the field
+ * bar (name and save), the UEditor with the custom fields and the field
  * catalogue beside it, and the live preview underneath.
  *
  * The server's `GET /invoice-templates/{id}` seeds a local draft once; a
@@ -52,7 +52,6 @@ const catalog = computed<CatalogField[]>(() => catalogData.value?.items ?? [])
 
 // ---------------------------------------------------------------- local draft
 const name = ref('')
-const isDefault = ref(false)
 const fields = ref<TemplateField[]>([])
 const bodyHtml = ref('')
 
@@ -71,7 +70,6 @@ function cloneFields(list: TemplateField[]): TemplateField[] {
 
 function resetDraft(): void {
   name.value = ''
-  isDefault.value = false
   fields.value = []
   bodyHtml.value = ''
   baseline.value = blankBaseline()
@@ -81,7 +79,6 @@ function resetDraft(): void {
 
 function seedFrom(source: InvoiceTemplate): void {
   name.value = source.name
-  isDefault.value = source.is_default
   fields.value = cloneFields(source.fields)
   bodyHtml.value = source.body_html
   baseline.value = seedBaseline(source)
@@ -98,7 +95,7 @@ watch([id, () => template.value], ([nextId, source]) => {
   seedFrom(source)
 }, { immediate: true })
 
-watch([name, isDefault, fields, bodyHtml], () => {
+watch([name, fields, bodyHtml], () => {
   if (Object.keys(serverErrors.value).length > 0) serverErrors.value = {}
 }, { deep: true })
 
@@ -114,7 +111,8 @@ function currentBody(): string {
 
 const dirty = computed(() => isTemplateDirty({
   name: name.value,
-  is_default: isDefault.value,
+  // The default flag is set from the templates list, never here.
+  is_default: baseline.value.is_default,
   fields: fields.value,
   body_html: bodyHtml.value,
 }, baseline.value))
@@ -129,8 +127,6 @@ const shownErrors = computed<Record<string, string>>(() => ({
   ...clientErrors.value,
   ...serverErrors.value,
 }))
-
-const defaultLocked = computed(() => baseline.value.is_default)
 
 const saving = ref(false)
 const canSave = computed(() =>
@@ -153,7 +149,6 @@ async function save(): Promise<void> {
         name: name.value,
         body_html: currentBody(),
         fields: cloneFields(fields.value),
-        is_default: isDefault.value,
       },
     }))
     queryCache.setQueryData(qk.templates.one(id.value) as EntryKey, response)
@@ -395,13 +390,6 @@ onBeforeUnmount(() => {
                   :color="shownErrors.name ? 'error' : undefined"
                   @keydown.enter.prevent
                 />
-              </UFormField>
-
-              <UFormField
-                label="Default template"
-                :description="defaultLocked ? 'Make another template the default to change this' : 'Used by every client without a template of its own'"
-              >
-                <USwitch v-model="isDefault" :disabled="defaultLocked" aria-label="Default template" />
               </UFormField>
 
               <div class="flex items-center gap-3 self-end">

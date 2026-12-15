@@ -1,14 +1,12 @@
 <script setup lang="ts">
-import { useQuery } from '@pinia/colada'
-import type { Invoice, TemplateField } from '~/types'
+import type { TemplateField } from '~/types'
 import { ApiError } from '~/utils/apiError'
-import { qk } from '~/utils/queryKeys'
 
 /**
  * The template's live preview, under the editor: the current unsaved body is
- * rendered by the server (`POST /invoice-templates/preview`) with the chosen
- * invoice's data or with sample values, and re-rendered a moment after every
- * edit. Open by default; the header folds it away. The HTML is shown in a
+ * rendered by the server (`POST /invoice-templates/preview`) with sample
+ * values, and re-rendered a moment after every edit. Open by default; the
+ * header bar folds it away and holds the Refresh button. The HTML is shown in a
  * fully sandboxed iframe (`sandbox=""`).
  */
 const props = defineProps<{
@@ -21,22 +19,6 @@ const open = defineModel<boolean>('open', { default: true })
 
 const { billing, unwrap } = useApi()
 
-const { data: invoicesData, isPending: invoicesPending } = useQuery<{ items: Invoice[]; total: number }, ApiError>({
-  key: [...qk.invoices.all, 'template-preview-picker'],
-  query: () => unwrap(billing.GET('/invoices', { params: { query: { limit: 50 } } })),
-})
-
-const SAMPLE = 'sample'
-
-const invoiceItems = computed(() => [
-  { label: 'Sample data', value: SAMPLE },
-  ...(invoicesData.value?.items ?? []).map(invoice => ({
-    label: `${invoice.client_name ?? '—'} · ${invoice.number ?? 'draft'}`,
-    value: invoice.id,
-  })),
-])
-
-const selected = ref(SAMPLE)
 const html = ref<string | undefined>(undefined)
 const loading = ref(false)
 const error = ref('')
@@ -47,11 +29,10 @@ async function load(): Promise<void> {
   loading.value = true
   error.value = ''
   try {
-    const request: { body_html: string; fields: TemplateField[]; invoice_id?: string } = {
+    const request: { body_html: string; fields: TemplateField[] } = {
       body_html: props.body,
       fields: props.fields.map(field => ({ ...field })),
     }
-    if (selected.value && selected.value !== SAMPLE) request.invoice_id = selected.value
     const response = await unwrap(billing.POST('/invoice-templates/preview', { body: request }))
     if (current !== requestId) return
     html.value = response.html
@@ -63,11 +44,11 @@ async function load(): Promise<void> {
   }
 }
 
-// Render when it opens and when the data source changes; while it is open,
+// Render when it opens; while it is open,
 // re-render shortly after every edit so the preview follows the text.
 let timer: ReturnType<typeof setTimeout> | undefined
 
-watch([open, selected], ([isOpen]) => {
+watch(open, (isOpen) => {
   if (timer) clearTimeout(timer)
   if (isOpen) void load()
 }, { immediate: true })
@@ -90,47 +71,39 @@ onBeforeUnmount(() => {
 <template>
   <UCard :ui="{ header: 'p-0 sm:p-0', body: open ? '' : 'hidden' }">
     <template #header>
-      <button
-        type="button"
-        class="flex w-full cursor-pointer items-center justify-between gap-3 px-4 py-3 text-start sm:px-6"
-        :aria-expanded="open"
-        @click="open = !open"
-      >
-        <span class="flex items-center gap-2">
+      <div class="flex items-center gap-2 px-4 py-2 sm:px-6">
+        <button
+          type="button"
+          class="flex flex-1 cursor-pointer items-center gap-2 py-1 text-start"
+          :aria-expanded="open"
+          @click="open = !open"
+        >
           <UIcon name="i-lucide-eye" class="size-4 text-muted" />
           <span class="font-semibold text-highlighted">Preview</span>
           <span class="text-sm text-muted">{{ open ? 'updates as you type' : 'hidden' }}</span>
-        </span>
-        <UIcon
-          name="i-lucide-chevron-down"
-          class="size-5 text-muted transition-transform"
-          :class="open ? 'rotate-180' : ''"
-        />
-      </button>
-    </template>
-
-    <div class="flex flex-col gap-3">
-      <div class="flex flex-wrap items-center gap-2">
-        <USelectMenu
-          v-model="selected"
-          :items="invoiceItems"
-          value-key="value"
-          :loading="invoicesPending"
-          placeholder="Sample data"
-          aria-label="Preview with"
-          class="w-72"
-        />
+        </button>
         <UButton
+          v-if="open"
           color="neutral"
-          variant="outline"
+          variant="ghost"
+          size="sm"
           icon="i-lucide-refresh-cw"
           label="Refresh"
           :loading="loading"
           @click="load"
         />
-        <span class="text-xs text-muted">Rendered by the server, with the selected invoice or sample data.</span>
+        <UButton
+          color="neutral"
+          variant="ghost"
+          size="sm"
+          :icon="open ? 'i-lucide-chevron-up' : 'i-lucide-chevron-down'"
+          :aria-label="open ? 'Hide the preview' : 'Show the preview'"
+          @click="open = !open"
+        />
       </div>
+    </template>
 
+    <div class="flex flex-col gap-3">
       <UAlert
         v-if="error"
         color="error"

@@ -141,7 +141,18 @@ const columns: TableColumn<InvoiceTemplate>[] = [
     header: 'Default',
     cell: ({ row }) => (row.original.is_default
       ? h(UBadge, { color: 'success', variant: 'subtle', label: 'default' })
-      : ''),
+      : h(resolveComponent('UButton'), {
+          color: 'neutral',
+          variant: 'ghost',
+          size: 'xs',
+          icon: 'i-lucide-star',
+          label: 'Make default',
+          // The row itself opens the editor: this button only sets the default.
+          onClick: (event: MouseEvent) => {
+            event.stopPropagation()
+            void makeDefault(row.original)
+          },
+        })),
   },
   {
     accessorKey: 'clients_count',
