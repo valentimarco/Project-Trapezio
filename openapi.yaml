@@ -341,6 +341,10 @@ paths:
           in: query
           description: "`true` lists only the active placements (the `active_placements` view)."
           schema: { type: boolean, default: false }
+        - name: unbilled
+          in: query
+          description: "`true` lists only placements whose start date has been reached and that have no invoice charge yet."
+          schema: { type: boolean, default: false }
         - $ref: "#/components/parameters/Limit"
         - $ref: "#/components/parameters/Offset"
       responses:
@@ -355,9 +359,13 @@ paths:
       tags: [placements]
       summary: Create a placement
       description: |
-        `fee_percentage` defaults to the client's. A reference to a missing
-        client, candidate or account manager is `422 invalid_reference`; the
-        natural key (client, candidate, signed_at) is unique (`409 duplicate`).
+        `role` is required (trimmed, 1..200 characters) and `ral` is required
+        and must be greater than 0. `fee_percentage` defaults to the client's.
+        A reference to a missing client, candidate or account manager is
+        `422 invalid_reference`. The natural key (client, candidate, signed_at)
+        is unique, and a candidate cannot have the same role twice at the same
+        client (trimmed, case-insensitive): both are `409 duplicate`. Invalid
+        role, ral or dates are `422 validation_failed` with field errors.
       requestBody:
         required: true
         content:
@@ -1333,7 +1341,7 @@ components:
 
     Placement:
       type: object
-      required: [id, client_id, candidate_id, account_manager_id, signed_at, start_date, end_date, ral, fee_percentage, created_at, updated_at]
+      required: [id, client_id, candidate_id, account_manager_id, signed_at, start_date, end_date, ral, fee_percentage, role, client_name, candidate_name, account_manager_name, created_at, updated_at]
       properties:
         id: { type: string, format: uuid }
         client_id: { type: string, format: uuid }
@@ -1344,6 +1352,12 @@ components:
         end_date: { oneOf: [{ $ref: "#/components/schemas/Date" }, { type: "null" }] }
         ral: { oneOf: [{ $ref: "#/components/schemas/Money" }, { type: "null" }] }
         fee_percentage: { $ref: "#/components/schemas/Percent" }
+        role:
+          type: [string, "null"]
+          description: "Effective role: the placement's own role, falling back to the candidate's role when the placement has none."
+        client_name: { type: string }
+        candidate_name: { type: string, description: "first_name last_name" }
+        account_manager_name: { type: string }
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
     PlacementInput:
@@ -1357,7 +1371,14 @@ components:
         signed_at: { type: string, format: date }
         start_date: { type: [string, "null"], format: date }
         end_date: { type: [string, "null"], format: date, description: "Not before start_date." }
-        ral: { oneOf: [{ $ref: "#/components/schemas/MoneyInput" }, { type: "null" }] }
+        role:
+          type: string
+          minLength: 1
+          maxLength: 200
+          description: "Required on POST (trimmed, 1..200 characters). Optional on PUT: omitted keeps the stored role; when present it must be non-blank and at most 200 characters."
+        ral:
+          oneOf: [{ $ref: "#/components/schemas/MoneyInput" }, { type: "null" }]
+          description: "Required and greater than 0 on create. On update, omitted or null clears it, otherwise it must be greater than 0; at most 2 decimals."
         fee_percentage:
           oneOf: [{ $ref: "#/components/schemas/PercentInput" }, { type: "null" }]
           description: Omitted on create, copied from the client; omitted on update, kept.

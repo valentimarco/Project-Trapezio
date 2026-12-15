@@ -2,6 +2,7 @@ package handlers_test
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 )
 
@@ -17,9 +18,17 @@ func (e env) mkRefs(t *testing.T, fee string) refs {
 
 func (r refs) placement(extra string) string { return r.placementAt("2026-01-10", extra) }
 
+func (r refs) placementBaseAt(signed string) string {
+	return fmt.Sprintf(`{"client_id":"%s","candidate_id":"%s","account_manager_id":"%s","signed_at":"%s"`,
+		r.client, r.candidate, r.am, signed)
+}
+
+func (r refs) placementRoleAt(signed, role, extra string) string {
+	return r.placementBaseAt(signed) + fmt.Sprintf(`,"role":%q,"ral":"1000"%s}`, role, extra)
+}
+
 func (r refs) placementAt(signed, extra string) string {
-	return fmt.Sprintf(`{"client_id":"%s","candidate_id":"%s","account_manager_id":"%s","signed_at":"%s"%s}`,
-		r.client, r.candidate, r.am, signed, extra)
+	return r.placementRoleAt(signed, "Developer", extra)
 }
 
 func TestPlacements_FeeCopiedFromClient(t *testing.T) {
@@ -36,8 +45,8 @@ func TestPlacements_FeeCopiedFromClient(t *testing.T) {
 	if g["fee_percentage"] != "15.00" {
 		t.Fatalf("fee changed: %v", g["fee_percentage"])
 	}
-	// explicit fee wins
-	_, p2 := e.do(t, "POST", "/placements", r.placementAt("2026-02-01", `,"fee_percentage":"12.5"`))
+	// explicit fee wins (different role, since the same role is a duplicate)
+	_, p2 := e.do(t, "POST", "/placements", r.placementRoleAt("2026-02-01", "Lead", `,"fee_percentage":"12.5"`))
 	if p2["fee_percentage"] != "12.50" {
 		t.Fatalf("explicit fee %v", p2)
 	}
@@ -62,7 +71,7 @@ func TestPlacements_DuplicateNaturalKey(t *testing.T) {
 	if st, m := e.do(t, "POST", "/placements", r.placement("")); st != 201 {
 		t.Fatalf("%d %v", st, m)
 	}
-	if st, m := e.do(t, "POST", "/placements", r.placement("")); st != 409 || errCode(m) != "duplicate" {
+	if st, m := e.do(t, "POST", "/placements", r.placementRoleAt("2026-01-10", "Lead", "")); st != 409 || errCode(m) != "duplicate" {
 		t.Fatalf("%d %v", st, m)
 	}
 }
@@ -70,25 +79,200 @@ func TestPlacements_DuplicateNaturalKey(t *testing.T) {
 func TestPlacements_NegativeRAL(t *testing.T) {
 	e := setup(t)
 	r := e.mkRefs(t, "10")
-	for _, v := range []string{`"-1.00"`, `-1`, `"10.001"`, `"1e30"`} {
-		if st, m := e.do(t, "POST", "/placements", r.placement(`,"ral":`+v)); st != 422 {
+	for _, v := range []string{`"-1.00"`, `-1`, `"10.001"`, `"1e30"`, `0`, `"0.00"`} {
+		body := r.placementBaseAt("2026-01-10") + `,"role":"Developer","ral":` + v + `}`
+		if st, m := e.do(t, "POST", "/placements", body); st != 422 || errCode(m) != "validation_failed" {
 			t.Errorf("ral %s: %d %v", v, st, m)
 		}
 	}
-	st, p := e.do(t, "POST", "/placements", r.placement(`,"ral":30000.5`))
+	// RAL is now required on create.
+	missing := r.placementBaseAt("2026-05-05") + `,"role":"Developer"}`
+	if st, m := e.do(t, "POST", "/placements", missing); st != 422 || errCode(m) != "validation_failed" {
+		t.Fatalf("missing ral: %d %v", st, m)
+	}
+	body := r.placementBaseAt("2026-01-10") + `,"role":"Developer","ral":30000.5}`
+	st, p := e.do(t, "POST", "/placements", body)
 	if st != 201 || p["ral"] != "30000.50" {
 		t.Fatalf("%d %v", st, p)
 	}
-	_, p = e.do(t, "POST", "/placements", r.placementAt("2026-05-05", ""))
+	// A present RAL on update must still be > 0; null/omitted clears it.
+	update := r.placementBaseAt("2026-01-10") + `,"role":"Developer","ral":0}`
+	if st, m := e.do(t, "PUT", "/placements/"+p["id"].(string), update); st != 422 || errCode(m) != "validation_failed" {
+		t.Fatalf("put zero ral: %d %v", st, m)
+	}
+	cleared := r.placementBaseAt("2026-01-10") + `,"role":"Developer"}`
+	st, p = e.do(t, "PUT", "/placements/"+p["id"].(string), cleared)
+	if st != 200 {
+		t.Fatalf("put clear ral: %d %v", st, p)
+	}
 	if v, ok := p["ral"]; !ok || v != nil {
 		t.Fatalf("null ral: %v", p)
+	}
+}
+
+func TestPlacements_CreateRoleRequiredAndBlank(t *testing.T) {
+	e := setup(t)
+	r := e.mkRefs(t, "10")
+	noRole := r.placementBaseAt("2026-01-10") + `,"ral":"1000"}`
+	if st, m := e.do(t, "POST", "/placements", noRole); st != 422 || errCode(m) != "validation_failed" {
+		t.Fatalf("missing role: %d %v", st, m)
+	}
+	for _, role := range []string{"   ", "", "x"} {
+		body := r.placementBaseAt("2026-01-10") + fmt.Sprintf(`,"role":%q,"ral":"1000"}`, role)
+		want := 422
+		if role == "x" {
+			want = 201
+		}
+		if st, m := e.do(t, "POST", "/placements", body); st != want {
+			t.Errorf("role %q: %d %v", role, st, m)
+		}
+	}
+	// Too long is 422.
+	long := r.placementBaseAt("2026-03-01") + fmt.Sprintf(`,"role":%q,"ral":"1000"}`, strings.Repeat("x", 201))
+	if st, m := e.do(t, "POST", "/placements", long); st != 422 || errCode(m) != "validation_failed" {
+		t.Fatalf("long role: %d %v", st, m)
+	}
+}
+
+func TestPlacements_RoleDuplicatesAndDifferentRoles(t *testing.T) {
+	e := setup(t)
+	r := e.mkRefs(t, "10")
+	st, p := e.do(t, "POST", "/placements", r.placementRoleAt("2026-01-10", " Developer ", ""))
+	if st != 201 || p["role"] != "Developer" {
+		t.Fatalf("create %d %v", st, p)
+	}
+	// Same pair, different role and different signed_at -> 201.
+	if st, m := e.do(t, "POST", "/placements", r.placementRoleAt("2026-02-10", "Lead", "")); st != 201 {
+		t.Fatalf("different role %d %v", st, m)
+	}
+	// Same pair, same role with case/whitespace differences -> 409 duplicate.
+	for _, role := range []string{"developer", "  DEVELOPER  "} {
+		st, m := e.do(t, "POST", "/placements", r.placementRoleAt("2026-03-10", role, ""))
+		if st != 409 || errCode(m) != "duplicate" {
+			t.Fatalf("dup role %q: %d %v", role, st, m)
+		}
+	}
+	// PUT changed role to an existing one -> 409; excluding itself is fine.
+	st, lead := e.do(t, "POST", "/placements", r.placementRoleAt("2026-04-10", "Analyst", ""))
+	if st != 201 {
+		t.Fatalf("analyst %d %v", st, lead)
+	}
+	id := lead["id"].(string)
+	st, m := e.do(t, "PUT", "/placements/"+id, r.placementRoleAt("2026-04-10", "developer", ""))
+	if st != 409 || errCode(m) != "duplicate" {
+		t.Fatalf("put dup role: %d %v", st, m)
+	}
+	st, m = e.do(t, "PUT", "/placements/"+id, r.placementRoleAt("2026-04-10", "Analyst", ""))
+	if st != 200 || m["role"] != "Analyst" {
+		t.Fatalf("put same role: %d %v", st, m)
+	}
+	// PUT with blank role is 422.
+	blank := r.placementRoleAt("2026-04-10", "   ", "")
+	if st, m := e.do(t, "PUT", "/placements/"+id, blank); st != 422 || errCode(m) != "validation_failed" {
+		t.Fatalf("put blank role: %d %v", st, m)
+	}
+	// PUT omitting role keeps the stored one.
+	noRole := r.placementBaseAt("2026-04-10") + `,"ral":"1000"}`
+	st, m = e.do(t, "PUT", "/placements/"+id, noRole)
+	if st != 200 || m["role"] != "Analyst" {
+		t.Fatalf("put keep role: %d %v", st, m)
+	}
+}
+
+func TestPlacements_EffectiveRoleFallback(t *testing.T) {
+	e := setup(t)
+	r := e.mkRefs(t, "10")
+	if st, m := e.do(t, "PUT", "/candidates/"+r.candidate, `{"first_name":"Ada","last_name":"Lovelace","role":"Engineer"}`); st != 200 {
+		t.Fatalf("candidate role %d %v", st, m)
+	}
+	var id string
+	if err := e.db.SQL.QueryRow(`INSERT INTO placements
+		(client_id, candidate_id, account_manager_id, signed_at, fee_percentage)
+		VALUES ($1,$2,$3,'2026-01-10',10) RETURNING id`, r.client, r.candidate, r.am).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	st, g := e.do(t, "GET", "/placements/"+id, "")
+	if st != 200 || g["role"] != "Engineer" {
+		t.Fatalf("fallback role %d %v", st, g)
+	}
+	// The duplicate check sees the effective role too.
+	st, m := e.do(t, "POST", "/placements", r.placementRoleAt("2026-02-10", " engineer ", ""))
+	if st != 409 || errCode(m) != "duplicate" {
+		t.Fatalf("fallback dup %d %v", st, m)
+	}
+}
+
+func TestPlacements_ResponseNames(t *testing.T) {
+	e := setup(t)
+	r := e.mkRefs(t, "10")
+	st, p := e.do(t, "POST", "/placements", r.placement(""))
+	if st != 201 || p["client_name"] != "Acme" || p["candidate_name"] != "Ada Lovelace" ||
+		p["account_manager_name"] != "Mario" || p["role"] != "Developer" {
+		t.Fatalf("create names %d %v", st, p)
+	}
+	id := p["id"].(string)
+	_, g := e.do(t, "GET", "/placements/"+id, "")
+	if g["client_name"] != "Acme" || g["candidate_name"] != "Ada Lovelace" ||
+		g["account_manager_name"] != "Mario" || g["role"] != "Developer" {
+		t.Fatalf("get names %v", g)
+	}
+	_, l := e.do(t, "GET", "/placements?client_id="+r.client, "")
+	item := l["items"].([]any)[0].(map[string]any)
+	if item["client_name"] != "Acme" || item["candidate_name"] != "Ada Lovelace" ||
+		item["account_manager_name"] != "Mario" {
+		t.Fatalf("list names %v", item)
+	}
+	st, u := e.do(t, "PUT", "/placements/"+id, r.placementRoleAt("2026-01-10", "Lead", ""))
+	if st != 200 || u["client_name"] != "Acme" || u["candidate_name"] != "Ada Lovelace" ||
+		u["account_manager_name"] != "Mario" || u["role"] != "Lead" {
+		t.Fatalf("put names %d %v", st, u)
+	}
+}
+
+func TestPlacements_UnbilledFilter(t *testing.T) {
+	e := setup(t)
+	r := e.mkRefs(t, "10")
+	_, billed := e.do(t, "POST", "/placements", r.placementRoleAt("2026-01-01", "Dev", `,"start_date":"2020-01-01"`))
+	_, free := e.do(t, "POST", "/placements", r.placementRoleAt("2026-01-02", "Lead", `,"start_date":"2020-01-01"`))
+	_, future := e.do(t, "POST", "/placements", r.placementRoleAt("2026-01-03", "Manager", `,"start_date":"2999-01-01"`))
+	var invID string
+	if err := e.db.SQL.QueryRow(`INSERT INTO invoices (client_id, kind) VALUES ($1,'placement') RETURNING id`, r.client).Scan(&invID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.db.SQL.Exec(`INSERT INTO invoice_charges (invoice_id, placement_id, description, amount)
+		VALUES ($1,$2,'fee',100)`, invID, billed["id"]); err != nil {
+		t.Fatal(err)
+	}
+	_, l := e.do(t, "GET", "/placements?unbilled=true", "")
+	items := l["items"].([]any)
+	if l["total"].(float64) != 1 || len(items) != 1 {
+		t.Fatalf("unbilled %v (free %v, future %v, billed %v)", l, free, future, billed)
+	}
+	if items[0].(map[string]any)["id"] != free["id"] {
+		t.Fatalf("unbilled item %v", items[0])
+	}
+	_, l = e.do(t, "GET", "/placements?unbilled=false", "")
+	if l["total"].(float64) != 3 {
+		t.Fatalf("not unbilled %v", l)
+	}
+	// Combines with the other filters and total respects it.
+	_, l = e.do(t, "GET", "/placements?unbilled=true&client_id="+r.client, "")
+	if l["total"].(float64) != 1 {
+		t.Fatalf("unbilled+client %v", l)
+	}
+	_, l = e.do(t, "GET", "/placements?unbilled=true&candidate_id=0198a000-0000-7000-8000-000000000000", "")
+	if l["total"].(float64) != 0 {
+		t.Fatalf("unbilled+candidate %v", l)
+	}
+	if st, m := e.do(t, "GET", "/placements?unbilled=maybe", ""); st != 400 {
+		t.Fatalf("bad unbilled %d %v", st, m)
 	}
 }
 
 func TestPlacements_UnknownReferenceIs422(t *testing.T) {
 	e := setup(t)
 	r := e.mkRefs(t, "10")
-	body := fmt.Sprintf(`{"client_id":"0198a000-0000-7000-8000-000000000000","candidate_id":"%s","account_manager_id":"%s","signed_at":"2026-01-10"}`, r.candidate, r.am)
+	body := fmt.Sprintf(`{"client_id":"0198a000-0000-7000-8000-000000000000","candidate_id":"%s","account_manager_id":"%s","signed_at":"2026-01-10","role":"Developer","ral":"1000"}`, r.candidate, r.am)
 	st, m := e.do(t, "POST", "/placements", body)
 	if st != 422 || errCode(m) != "invalid_reference" {
 		t.Fatalf("no fee: %d %v", st, m)
@@ -108,7 +292,7 @@ func TestPlacements_ListFilters(t *testing.T) {
 	e := setup(t)
 	r := e.mkRefs(t, "10")
 	e.do(t, "POST", "/placements", r.placement(`,"start_date":"2020-01-01"`)) // active
-	e.do(t, "POST", "/placements", r.placementAt("2026-03-03", `,"start_date":"2999-01-01"`))
+	e.do(t, "POST", "/placements", r.placementRoleAt("2026-03-03", "Manager", `,"start_date":"2999-01-01"`))
 	_, l := e.do(t, "GET", "/placements?client_id="+r.client, "")
 	if l["total"].(float64) != 2 {
 		t.Fatalf("client filter %v", l)

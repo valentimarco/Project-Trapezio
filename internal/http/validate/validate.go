@@ -57,6 +57,11 @@ func instance() *validator.Validate {
 			d, ok := fl.Field().Interface().(decimal.Decimal)
 			return ok && ValidMoney(d)
 		})
+		// money_pos: money and strictly greater than 0.
+		_ = v.RegisterValidation("money_pos", func(fl validator.FieldLevel) bool {
+			d, ok := fl.Field().Interface().(decimal.Decimal)
+			return ok && ValidMoney(d) && d.IsPositive()
+		})
 	})
 	return v
 }
@@ -116,6 +121,8 @@ func message(fe validator.FieldError) string {
 		return "must be between 0 and 100 with at most 2 decimal places"
 	case "money":
 		return "must be a non-negative amount with at most 2 decimal places"
+	case "money_pos":
+		return "must be greater than 0 with at most 2 decimal places"
 	case "oneof":
 		return "must be one of: " + fe.Param()
 	case "max":

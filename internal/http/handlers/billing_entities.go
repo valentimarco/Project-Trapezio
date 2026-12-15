@@ -21,11 +21,16 @@ func registerBilling(e *echo.Echo, d *db.DB) {
 	registerInvoices(e, d)
 }
 
-// mapBillingErr is mapWriteErr plus the repository's missing-reference error.
+// mapBillingErr is mapWriteErr plus the repository's missing-reference error
+// and the placement role duplicate error/unique-index fallback.
 func mapBillingErr(err error) error {
 	var re *repository.RefError
 	if errors.As(err, &re) {
 		return refError(re.Field)
+	}
+	if errors.Is(err, repository.ErrDuplicateRole) ||
+		db.IsUnique(err, "placements_client_candidate_role_uniq") {
+		return apperr.Conflict("duplicate", "This candidate already has this role at this client")
 	}
 	return mapWriteErr(err)
 }
@@ -74,6 +79,13 @@ func registerPlacements(e *echo.Echo, d *db.DB) {
 		default:
 			return apperr.BadRequest("active must be true or false")
 		}
+		switch c.QueryParam("unbilled") {
+		case "", "false":
+		case "true":
+			f.Unbilled = true
+		default:
+			return apperr.BadRequest("unbilled must be true or false")
+		}
 		out, err := r.List(c.Request().Context(), d.X, f, page)
 		if err != nil {
 			return mapErr(err)
@@ -91,15 +103,30 @@ func registerPlacements(e *echo.Echo, d *db.DB) {
 		}
 		return c.JSON(http.StatusOK, m)
 	})
-	bind := func(c *echo.Context) (repository.PlacementInput, error) {
+	bind := func(c *echo.Context, create bool) (repository.PlacementInput, error) {
 		in, err := bindInput[repository.PlacementInput](c)
+		if err == nil && in.Role != nil && *in.Role == "" {
+			err = fieldError("role", "min", "must not be blank")
+		}
+		if err == nil && create {
+			var ferrs []validate.FieldError
+			if in.Role == nil {
+				ferrs = append(ferrs, validate.FieldError{Field: "role", Rule: "required", Message: "is required"})
+			}
+			if in.RAL == nil {
+				ferrs = append(ferrs, validate.FieldError{Field: "ral", Rule: "required", Message: "is required"})
+			}
+			if len(ferrs) > 0 {
+				err = apperr.Validation(ferrs)
+			}
+		}
 		if err == nil && !in.DateOrderOK() {
 			err = fieldError("end_date", "gtefield", "must not be before start_date")
 		}
 		return in, err
 	}
 	e.POST("/placements", func(c *echo.Context) error {
-		in, err := bind(c)
+		in, err := bind(c, true)
 		if err != nil {
 			return err
 		}
@@ -119,7 +146,7 @@ func registerPlacements(e *echo.Echo, d *db.DB) {
 		if err != nil {
 			return err
 		}
-		in, err := bind(c)
+		in, err := bind(c, false)
 		if err != nil {
 			return err
 		}
