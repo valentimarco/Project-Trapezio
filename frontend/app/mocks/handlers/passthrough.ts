@@ -531,6 +531,17 @@ export function createPassthroughHandlers(deps: PassthroughDeps): HttpHandler[] 
       const clientId = input!.client_id as string
       const candidateId = input!.candidate_id as string
 
+      // The six fixture clients live only in this mock: the real backend has no
+      // record of them, so a placement for one can never be stored. Say so,
+      // instead of letting the backend answer "referenced record does not exist".
+      if (FIXTURE_IDS.has(clientId)) {
+        return errorJson(request, 422, 'invalid_reference', 'Demo client', [{
+          field: 'client_id',
+          rule: 'exists',
+          message: 'This is a demo client with no real record: pick one of your imported clients',
+        }])
+      }
+
       const listUrl = new URL('/placements', request.url)
       listUrl.searchParams.set('client_id', clientId)
       listUrl.searchParams.set('candidate_id', candidateId)

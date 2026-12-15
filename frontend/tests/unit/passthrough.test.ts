@@ -160,6 +160,38 @@ describe('passthrough handlers', () => {
     expect(body.items[0]).toMatchObject({ client_name: 'Acme', candidate_name: 'Mario Rossi', account_manager_name: 'Silvia Guidi' })
   })
 
+  it('POST /placements refuses a fixture client with a clear client_id error and never calls the real API', async () => {
+    const body = JSON.stringify({
+      client_id: fixtureClients[0]!.id,
+      candidate_id: '01a27005-f44e-7c9b-b5fd-f900cf5d84a1',
+      account_manager_id: '01a27005-f45f-765f-8636-78d8b4130059',
+      role: 'Dev',
+      signed_at: '2026-12-01',
+      ral: '52000.00',
+    })
+    const res = await fetch(`${API}/placements`, { method: 'POST', headers: { 'content-type': 'application/json' }, body })
+    expect(res.status).toBe(422)
+    const err = await res.json() as { error: { code: string; details: { field: string; message: string }[] } }
+    expect(err.error.details[0]).toMatchObject({ field: 'client_id' })
+    expect(err.error.details[0]!.message).toMatch(/demo client/i)
+    expect(calls.filter(c => c.method === 'POST')).toHaveLength(0)
+  })
+
+  it('POST /placements for a real client is forwarded to the real API', async () => {
+    real({
+      '/placements': (u: URL) => u.searchParams.has('limit')
+        ? { items: [], total: 0 }
+        : json(placement('p9', { client_id: 'c1', candidate_id: 'k1', account_manager_id: 'a1' }), 201),
+    })
+    const res = await fetch(`${API}/placements`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ client_id: 'c1', candidate_id: 'k1', account_manager_id: 'a1', role: 'Dev', signed_at: '2026-12-01', ral: '1000.00' }),
+    })
+    expect(res.status).toBe(201)
+    expect(calls.some(c => c.method === 'POST' && c.path === '/placements')).toBe(true)
+  })
+
   it('GET /clients/:id serves fixture ids from the db and decorates real ones', async () => {
     const fixtureId = fixtureClients[0]!.id
     const fixtureBody = await (await fetch(`${API}/clients/${fixtureId}`)).json() as { id: string; rules_configured: boolean }
