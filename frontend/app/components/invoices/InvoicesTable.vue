@@ -107,8 +107,18 @@ const columns: TableColumn<Invoice>[] = [
   {
     accessorKey: 'client_name',
     header: 'Client',
-    cell: ({ row }) => h(ULink, { to: `/invoices/${row.original.id}`, class: 'font-medium' }, () =>
-      row.original.client_name ?? '—'),
+    cell: ({ row }) => {
+      const link = h(ULink, { to: `/invoices/${row.original.id}`, class: 'font-medium' }, () =>
+        row.original.client_name ?? '—')
+      const missing = row.original.missing ?? []
+      if (missing.length === 0) return link
+      // Something is missing: flag the row next to the name, the details in the tooltip.
+      const text = `Missing: ${missing.map(item => item.label).join(', ')}`
+      return h('span', { class: 'inline-flex items-center gap-2' }, [
+        h(UTooltip, { text }, () => h(UIcon, { name: 'i-lucide-triangle-alert', class: 'size-4 text-warning' })),
+        link,
+      ])
+    },
   },
   {
     accessorKey: 'kind',

@@ -4,7 +4,7 @@ import { h, resolveComponent } from 'vue'
 import type { DropdownMenuItem, TableColumn } from '@nuxt/ui'
 import type { Candidate } from '~/types'
 import { ApiError } from '~/utils/apiError'
-import { editLoadOutcome, isIncompleteCandidate } from '~/utils/candidates'
+import { editLoadOutcome, hasNoRole, isIncompleteCandidate } from '~/utils/candidates'
 import { formatDate } from '~/utils/format'
 import { deleteWithConfirm } from '~/utils/inUse'
 import { useListRouteSync } from '~/composables/useListRouteSync'
@@ -27,6 +27,9 @@ const toast = useToast()
 const confirm = useConfirm()
 
 const UButton = resolveComponent('UButton')
+const UBadge = resolveComponent('UBadge')
+const UTooltip = resolveComponent('UTooltip')
+const UIcon = resolveComponent('UIcon')
 const UDropdownMenu = resolveComponent('UDropdownMenu')
 
 const initialQ = typeof route.query.q === 'string' ? route.query.q : ''
@@ -153,7 +156,16 @@ const columns: TableColumn<Candidate>[] = [
     id: 'name',
     accessorFn: (candidate: Candidate) => nameOf(candidate),
     header: 'Name',
-    cell: ({ row }) => h('span', { class: 'font-medium' }, nameOf(row.original)),
+    cell: ({ row }) => {
+      const name = h('span', { class: 'font-medium' }, nameOf(row.original))
+      if (!hasNoRole(row.original)) return name
+      // No role means no matching: flag the row where the eye lands first.
+      return h('span', { class: 'inline-flex items-center gap-2' }, [
+        h(UTooltip, { text: 'No role set: this candidate cannot be matched' }, () =>
+          h(UIcon, { name: 'i-lucide-triangle-alert', class: 'size-4 text-warning' })),
+        name,
+      ])
+    },
   },
   {
     accessorKey: 'birth_date',
@@ -168,7 +180,10 @@ const columns: TableColumn<Candidate>[] = [
   {
     accessorKey: 'role',
     header: 'Role',
-    cell: ({ row }) => row.original.role ?? '—',
+    accessorFn: (candidate: Candidate) => candidate.role ?? null,
+    cell: ({ row }) => (hasNoRole(row.original)
+      ? h(UBadge, { color: 'warning', variant: 'subtle', label: 'no role' })
+      : row.original.role),
   },
   {
     id: 'actions',
