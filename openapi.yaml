@@ -511,11 +511,27 @@ paths:
       parameters:
         - { name: client_id, in: query, schema: { type: string, format: uuid } }
         - { name: status, in: query, schema: { $ref: "#/components/schemas/InvoiceStatus" } }
+        - name: overdue
+          in: query
+          description: "`true`: only `issued` invoices whose `due_date` is before today."
+          schema: { type: boolean }
+        - name: has_missing
+          in: query
+          description: "`true`: only invoices with at least one missing item."
+          schema: { type: boolean }
+        - name: delivery_status
+          in: query
+          description: "Filter on `delivery.status`."
+          schema: { type: string, enum: [not_sent, queued, sent, failed] }
+        - name: q
+          in: query
+          description: Case-insensitive search on client name and invoice number.
+          schema: { type: string }
         - $ref: "#/components/parameters/Limit"
         - $ref: "#/components/parameters/Offset"
       responses:
         "200":
-          description: A page of invoices
+          description: A page of invoices, open ones oldest billing date first, then the rest newest first
           content:
             application/json:
               schema: { $ref: "#/components/schemas/InvoiceList" }
@@ -1432,43 +1448,120 @@ components:
 
     InvoiceStatus:
       type: string
-      enum: [blocked, ready_for_review, issued]
+      enum: [blocked, ready_for_review, issued, paid]
+    InputKind:
+      type: string
+      enum: [text, money, percent, date, email, int]
+    MissingItem:
+      type: object
+      required: [key, kind, label, input, source, rule_id, current_value]
+      properties:
+        key: { type: string }
+        kind: { type: string, enum: [owned_field, invoice_field, client_setup] }
+        label: { type: string }
+        input:
+          oneOf:
+            - $ref: "#/components/schemas/InputKind"
+            - { type: "null" }
+        source:
+          oneOf:
+            - { type: "null" }
+            - type: object
+              required: [entity, id, field]
+              properties:
+                entity: { type: string, enum: [placement, client, candidate, subscription] }
+                id: { type: string, format: uuid }
+                field: { type: string }
+        rule_id: { type: [string, "null"], format: uuid }
+        current_value: { type: [string, "null"] }
+    CalculationExplanation:
+      type: object
+      required: [base, percentage, text]
+      properties:
+        base:
+          oneOf: [{ $ref: "#/components/schemas/Money" }, { type: "null" }]
+        percentage:
+          oneOf: [{ $ref: "#/components/schemas/Percent" }, { type: "null" }]
+        text: { type: string }
+    Delivery:
+      type: object
+      required: [status, to, cc, attempted_at, sent_at, error]
+      properties:
+        status: { type: string, enum: [not_sent, queued, sent, failed] }
+        to: { type: [string, "null"], format: email }
+        cc: { type: array, items: { type: string, format: email } }
+        attempted_at: { type: [string, "null"], format: date-time }
+        sent_at: { type: [string, "null"], format: date-time }
+        error: { type: [string, "null"] }
+    RuleCheck:
+      type: object
+      required: [rule_id, type, passed, message]
+      properties:
+        rule_id: { type: [string, "null"], format: uuid }
+        type:
+          type: string
+          enum: [courtesy_copies, require_external_id, payment_terms, billing_date, require_po, client_configured]
+        passed: { type: boolean }
+        message: { type: string }
     InvoiceCharge:
       type: object
-      required: [id, invoice_id, placement_id, subscription_id, description, amount, created_at, updated_at]
+      required: [id, invoice_id, placement_id, subscription_id, source, description, amount, calculation, overridden, audit_reason, created_at, updated_at]
       properties:
         id: { type: string, format: uuid }
         invoice_id: { type: string, format: uuid }
         placement_id: { type: [string, "null"], format: uuid }
         subscription_id: { type: [string, "null"], format: uuid }
+        source: { type: string, enum: [placement, subscription, manual] }
         description: { type: string }
-        amount: { $ref: "#/components/schemas/Money" }
+        amount:
+          oneOf: [{ $ref: "#/components/schemas/Money" }, { type: "null" }]
+        calculation:
+          oneOf: [{ $ref: "#/components/schemas/CalculationExplanation" }, { type: "null" }]
+        overridden: { type: boolean }
+        audit_reason: { type: [string, "null"] }
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
     Invoice:
       type: object
-      required: [id, client_id, number, kind, status, period_start, period_end, po_number, missing_fields, issued_at, notes, audit_reason, import_job_id, total, created_at, updated_at]
+      required: [id, client_id, client_name, number, kind, status, billing_date, due_date, period_start, period_end, po_number, template_id, fields, missing, rule_checks, delivery, issued_at, paid_at, overdue, notes, audit_reason, import_job_id, billing_run_id, total, calculated_at, created_at, updated_at]
       properties:
         id: { type: string, format: uuid }
         client_id: { type: string, format: uuid }
+        client_name: { type: string }
         number: { type: [string, "null"] }
         kind: { type: string, enum: [subscription, placement, both, manual] }
         status: { $ref: "#/components/schemas/InvoiceStatus" }
+        billing_date:
+          oneOf: [{ $ref: "#/components/schemas/Date" }, { type: "null" }]
+        due_date:
+          oneOf: [{ $ref: "#/components/schemas/Date" }, { type: "null" }]
         period_start: { oneOf: [{ $ref: "#/components/schemas/Date" }, { type: "null" }] }
         period_end: { oneOf: [{ $ref: "#/components/schemas/Date" }, { type: "null" }] }
         po_number: { type: [string, "null"] }
-        missing_fields:
+        template_id: { type: [string, "null"], format: uuid }
+        fields:
+          type: object
+          additionalProperties: { type: string }
+        missing:
           type: array
-          description: What blocks the invoice (free-form entries).
-          items: {}
+          items: { $ref: "#/components/schemas/MissingItem" }
+        rule_checks:
+          type: array
+          items: { $ref: "#/components/schemas/RuleCheck" }
+        delivery: { $ref: "#/components/schemas/Delivery" }
         issued_at: { type: [string, "null"], format: date-time }
+        paid_at:
+          oneOf: [{ $ref: "#/components/schemas/Date" }, { type: "null" }]
+        overdue: { type: boolean }
         notes: { type: [string, "null"] }
         audit_reason: { type: [string, "null"] }
         import_job_id:
           type: [string, "null"]
           format: uuid
           description: The import that recorded this invoice as already issued.
+        billing_run_id: { type: [string, "null"], format: uuid }
         total: { $ref: "#/components/schemas/Money" }
+        calculated_at: { type: [string, "null"], format: date-time }
         charges:
           type: array
           description: Only on `GET /invoices/{id}`.

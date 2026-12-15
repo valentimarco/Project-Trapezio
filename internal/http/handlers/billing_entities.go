@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 
 	"gyver/internal/apperr"
@@ -56,6 +57,26 @@ func uuidQuery(c *echo.Context, name string) (*uuid.UUID, error) {
 		return nil, apperr.BadRequest(name + " must be a UUID")
 	}
 	return &id, nil
+}
+
+// boolQuery parses an optional true/false query parameter (400 if malformed).
+func boolQuery(c *echo.Context, name string) (*bool, error) {
+	switch s := c.QueryParam(name); s {
+	case "":
+		return nil, nil
+	case "true":
+		v := true
+		return &v, nil
+	case "false":
+		v := false
+		return &v, nil
+	default:
+		return nil, apperr.BadRequest(name + " must be true or false")
+	}
+}
+
+type fillInput struct {
+	Values []repository.FillValue `json:"values"`
 }
 
 func registerPlacements(e *echo.Echo, d *db.DB) {
@@ -255,11 +276,24 @@ func registerInvoices(e *echo.Echo, d *db.DB) {
 		if err != nil {
 			return err
 		}
-		f := repository.InvoiceFilter{Status: c.QueryParam("status")}
+		f := repository.InvoiceFilter{
+			Status:         c.QueryParam("status"),
+			DeliveryStatus: c.QueryParam("delivery_status"),
+			Q:              c.QueryParam("q"),
+		}
 		if f.Status != "" && !repository.ValidInvoiceStatus(f.Status) {
-			return apperr.BadRequest("status must be blocked, ready_for_review or issued")
+			return apperr.BadRequest("status must be blocked, ready_for_review, issued or paid")
+		}
+		if f.DeliveryStatus != "" && !repository.ValidDeliveryStatus(f.DeliveryStatus) {
+			return apperr.BadRequest("delivery_status must be not_sent, queued, sent or failed")
 		}
 		if f.ClientID, err = uuidQuery(c, "client_id"); err != nil {
+			return err
+		}
+		if f.Overdue, err = boolQuery(c, "overdue"); err != nil {
+			return err
+		}
+		if f.HasMissing, err = boolQuery(c, "has_missing"); err != nil {
 			return err
 		}
 		out, err := r.List(c.Request().Context(), d.X, f, page)
@@ -301,6 +335,59 @@ func registerInvoices(e *echo.Echo, d *db.DB) {
 		if err != nil {
 			return mapErr(err)
 		}
+		return c.JSON(http.StatusOK, m)
+	})
+	e.DELETE("/invoices/:id", func(c *echo.Context) error {
+		id, err := parseID(c)
+		if err != nil {
+			return err
+		}
+		err = d.WithTx(c.Request().Context(), func(tx *db.Tx) error {
+			return r.Delete(c.Request().Context(), tx.X, id)
+		})
+		if errors.Is(err, repository.ErrWrongState) {
+			return apperr.Conflict("wrong_state", "Only a blocked or ready-for-review invoice can be deleted")
+		}
+		if err != nil {
+			return mapErr(err)
+		}
+		return c.NoContent(http.StatusNoContent)
+	})
+	e.POST("/invoices/:id/fill", func(c *echo.Context) error {
+		id, err := parseID(c)
+		if err != nil {
+			return err
+		}
+		var in fillInput
+		if err := validate.Bind(c, &in); err != nil {
+			return err
+		}
+		if len(in.Values) == 0 {
+			return fieldError("values", "required", "At least one value is required")
+		}
+		for i, v := range in.Values {
+			if v.Key == "" {
+				return fieldError(fmt.Sprintf("values[%d].key", i), "required", "A key is required")
+			}
+		}
+		var m *repository.Invoice
+		err = d.WithTx(c.Request().Context(), func(tx *db.Tx) error {
+			var err error
+			m, err = r.Fill(c.Request().Context(), tx.X, id, in.Values)
+			return err
+		})
+		var fe *repository.FillError
+		if errors.As(err, &fe) {
+			return fieldError(fe.Field, fe.Rule, fe.Message)
+		}
+		if errors.Is(err, repository.ErrWrongState) {
+			return apperr.Conflict("wrong_state", "Only a blocked or ready-for-review invoice can be filled")
+		}
+		if err != nil {
+			return mapErr(err)
+		}
+		// TODO(events): emit changed {resource: invoices, ids: [id]} and
+		// changed {resource: dashboard} once the events round lands.
 		return c.JSON(http.StatusOK, m)
 	})
 }

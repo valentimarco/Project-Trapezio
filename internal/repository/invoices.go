@@ -2,7 +2,10 @@ package repository
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
+	"strings"
 	"time"
 
 	"gyver/internal/db"
@@ -12,69 +15,172 @@ import (
 	"github.com/shopspring/decimal"
 )
 
-// InvoiceCharge is a row of invoice_charges.
+// ErrWrongState is returned when an invoice operation is not allowed for the
+// invoice's current status.
+var ErrWrongState = errors.New("store: invoice is in the wrong state")
+
+// Calculation is declared in invoice_eval.go.
+
+// InvoiceCharge is a row of invoice_charges plus the contract's computed
+// calculation explanation.
 type InvoiceCharge struct {
-	ID             uuid.UUID       `db:"id" json:"id"`
-	InvoiceID      uuid.UUID       `db:"invoice_id" json:"invoice_id"`
-	PlacementID    *uuid.UUID      `db:"placement_id" json:"placement_id"`
-	SubscriptionID *uuid.UUID      `db:"subscription_id" json:"subscription_id"`
-	Description    string          `db:"description" json:"description"`
-	Amount         decimal.Decimal `db:"amount" json:"amount"`
-	CreatedAt      time.Time       `db:"created_at" json:"created_at"`
-	UpdatedAt      time.Time       `db:"updated_at" json:"updated_at"`
+	ID             uuid.UUID        `db:"id"`
+	InvoiceID      uuid.UUID        `db:"invoice_id"`
+	PlacementID    *uuid.UUID       `db:"placement_id"`
+	SubscriptionID *uuid.UUID       `db:"subscription_id"`
+	Source         string           `db:"source"`
+	Description    string           `db:"description"`
+	Amount         *decimal.Decimal `db:"amount"`
+	Calculation    *Calculation     `db:"calculation"`
+	Overridden     bool             `db:"overridden"`
+	AuditReason    *string          `db:"audit_reason"`
+	CreatedAt      time.Time        `db:"created_at"`
+	UpdatedAt      time.Time        `db:"updated_at"`
 }
 
-// MarshalJSON renders the amount with 2 decimals.
+// MarshalJSON renders the nullable amount with 2 decimals and the contract's
+// field names.
 func (c InvoiceCharge) MarshalJSON() ([]byte, error) {
-	type plain InvoiceCharge
 	return json.Marshal(struct {
-		plain
-		Amount string `json:"amount"`
-	}{plain(c), c.Amount.StringFixed(2)})
+		ID             uuid.UUID    `json:"id"`
+		InvoiceID      uuid.UUID    `json:"invoice_id"`
+		PlacementID    *uuid.UUID   `json:"placement_id"`
+		SubscriptionID *uuid.UUID   `json:"subscription_id"`
+		Source         string       `json:"source"`
+		Description    string       `json:"description"`
+		Amount         *string      `json:"amount"`
+		Calculation    *Calculation `json:"calculation"`
+		Overridden     bool         `json:"overridden"`
+		AuditReason    *string      `json:"audit_reason"`
+		CreatedAt      time.Time    `json:"created_at"`
+		UpdatedAt      time.Time    `json:"updated_at"`
+	}{
+		ID: c.ID, InvoiceID: c.InvoiceID, PlacementID: c.PlacementID,
+		SubscriptionID: c.SubscriptionID, Source: c.Source, Description: c.Description,
+		Amount: fixed2(c.Amount), Calculation: c.Calculation, Overridden: c.Overridden,
+		AuditReason: c.AuditReason, CreatedAt: c.CreatedAt, UpdatedAt: c.UpdatedAt,
+	})
 }
 
-// Invoice is a row of invoices plus the SUM of its charges. Charges is loaded
-// only by Get. ImportJobID is set on invoices recorded as already issued by an
-// import; deleting the import sets it to NULL.
+// Delivery is the contract's nested delivery object, built from the stored
+// delivery_* columns.
+type Delivery struct {
+	Status      string     `json:"status"`
+	To          *string    `json:"to"`
+	CC          []string   `json:"cc"`
+	AttemptedAt *time.Time `json:"attempted_at"`
+	SentAt      *time.Time `json:"sent_at"`
+	Error       *string    `json:"error"`
+}
+
+// Invoice is a row of invoices plus the joined client name, computed total,
+// overdue flag and read-time rule checks.
 type Invoice struct {
-	ID            uuid.UUID                 `db:"id" json:"id"`
-	ClientID      uuid.UUID                 `db:"client_id" json:"client_id"`
-	Number        *string                   `db:"number" json:"number"`
-	Kind          string                    `db:"kind" json:"kind"`
-	Status        string                    `db:"status" json:"status"`
-	PeriodStart   *time.Time                `db:"period_start" json:"period_start"`
-	PeriodEnd     *time.Time                `db:"period_end" json:"period_end"`
-	PONumber      *string                   `db:"po_number" json:"po_number"`
-	MissingFields db.JSONB[json.RawMessage] `db:"missing_fields" json:"missing_fields"`
-	IssuedAt      *time.Time                `db:"issued_at" json:"issued_at"`
-	Notes         *string                   `db:"notes" json:"notes"`
-	AuditReason   *string                   `db:"audit_reason" json:"audit_reason"`
-	ImportJobID   *uuid.UUID                `db:"import_job_id" json:"import_job_id"`
-	CreatedAt     time.Time                 `db:"created_at" json:"created_at"`
-	UpdatedAt     time.Time                 `db:"updated_at" json:"updated_at"`
-	Total         decimal.Decimal           `db:"total" json:"total"`
-	Charges       []InvoiceCharge           `db:"-" json:"charges"`
+	ID                  uuid.UUID                   `db:"id"`
+	ClientID            uuid.UUID                   `db:"client_id"`
+	ClientName          string                      `db:"client_name"`
+	Number              *string                     `db:"number"`
+	Kind                string                      `db:"kind"`
+	Status              string                      `db:"status"`
+	BillingDate         *time.Time                  `db:"billing_date"`
+	DueDate             *time.Time                  `db:"due_date"`
+	PeriodStart         *time.Time                  `db:"period_start"`
+	PeriodEnd           *time.Time                  `db:"period_end"`
+	PONumber            *string                     `db:"po_number"`
+	TemplateID          *uuid.UUID                  `db:"template_id"`
+	Fields              db.JSONB[map[string]string] `db:"fields"`
+	Missing             db.JSONB[[]MissingItem]     `db:"missing"`
+	IssuedAt            *time.Time                  `db:"issued_at"`
+	PaidAt              *time.Time                  `db:"paid_at"`
+	Notes               *string                     `db:"notes"`
+	AuditReason         *string                     `db:"audit_reason"`
+	ImportJobID         *uuid.UUID                  `db:"import_job_id"`
+	BillingRunID        *uuid.UUID                  `db:"billing_run_id"`
+	CalculatedAt        *time.Time                  `db:"calculated_at"`
+	DeliveryStatus      string                      `db:"delivery_status"`
+	DeliveryTo          *string                     `db:"delivery_to"`
+	DeliveryCC          []string                    `db:"delivery_cc"`
+	DeliveryAttemptedAt *time.Time                  `db:"delivery_attempted_at"`
+	DeliverySentAt      *time.Time                  `db:"delivery_sent_at"`
+	DeliveryError       *string                     `db:"delivery_error"`
+	Overdue             bool                        `db:"overdue"`
+	CreatedAt           time.Time                   `db:"created_at"`
+	UpdatedAt           time.Time                   `db:"updated_at"`
+	Total               decimal.Decimal             `db:"total"`
+	RuleChecks          []RuleCheck                 `db:"-"`
+	Charges             []InvoiceCharge             `db:"-"`
 }
 
-// MarshalJSON renders dates, the total (2 decimals) and the charges (Get only).
+// MarshalJSON renders the exact contract shape (dates as YYYY-MM-DD,
+// total with 2 decimals, nested delivery, charges only when loaded).
 func (i Invoice) MarshalJSON() ([]byte, error) {
-	type plain Invoice
-	mf := i.MissingFields.V
-	if len(mf) == 0 {
-		mf = json.RawMessage("[]")
+	fields := i.Fields.V
+	if fields == nil {
+		fields = map[string]string{}
+	}
+	missing := i.Missing.V
+	if missing == nil {
+		missing = []MissingItem{}
+	}
+	checks := i.RuleChecks
+	if checks == nil {
+		checks = []RuleCheck{}
+	}
+	cc := i.DeliveryCC
+	if cc == nil {
+		cc = []string{}
+	}
+	delivery := Delivery{
+		Status: i.DeliveryStatus, To: i.DeliveryTo, CC: cc,
+		AttemptedAt: i.DeliveryAttemptedAt, SentAt: i.DeliverySentAt,
+		Error: i.DeliveryError,
 	}
 	var charges *[]InvoiceCharge
 	if i.Charges != nil {
 		charges = &i.Charges
 	}
 	return json.Marshal(struct {
-		plain
-		PeriodStart   *string          `json:"period_start"`
-		PeriodEnd     *string          `json:"period_end"`
-		MissingFields json.RawMessage  `json:"missing_fields"`
-		Total         string           `json:"total"`
-		Charges       *[]InvoiceCharge `json:"charges,omitempty"`
-	}{plain(i), fmtDate(i.PeriodStart), fmtDate(i.PeriodEnd), mf, i.Total.StringFixed(2), charges})
+		ID           uuid.UUID         `json:"id"`
+		ClientID     uuid.UUID         `json:"client_id"`
+		ClientName   string            `json:"client_name"`
+		Number       *string           `json:"number"`
+		Kind         string            `json:"kind"`
+		Status       string            `json:"status"`
+		BillingDate  *string           `json:"billing_date"`
+		DueDate      *string           `json:"due_date"`
+		PeriodStart  *string           `json:"period_start"`
+		PeriodEnd    *string           `json:"period_end"`
+		PONumber     *string           `json:"po_number"`
+		TemplateID   *uuid.UUID        `json:"template_id"`
+		Fields       map[string]string `json:"fields"`
+		Missing      []MissingItem     `json:"missing"`
+		RuleChecks   []RuleCheck       `json:"rule_checks"`
+		Delivery     Delivery          `json:"delivery"`
+		IssuedAt     *time.Time        `json:"issued_at"`
+		PaidAt       *string           `json:"paid_at"`
+		Overdue      bool              `json:"overdue"`
+		Notes        *string           `json:"notes"`
+		AuditReason  *string           `json:"audit_reason"`
+		ImportJobID  *uuid.UUID        `json:"import_job_id"`
+		BillingRunID *uuid.UUID        `json:"billing_run_id"`
+		Total        string            `json:"total"`
+		CalculatedAt *time.Time        `json:"calculated_at"`
+		Charges      *[]InvoiceCharge  `json:"charges,omitempty"`
+		CreatedAt    time.Time         `json:"created_at"`
+		UpdatedAt    time.Time         `json:"updated_at"`
+	}{
+		ID: i.ID, ClientID: i.ClientID, ClientName: i.ClientName,
+		Number: i.Number, Kind: i.Kind, Status: i.Status,
+		BillingDate: fmtDate(i.BillingDate), DueDate: fmtDate(i.DueDate),
+		PeriodStart: fmtDate(i.PeriodStart), PeriodEnd: fmtDate(i.PeriodEnd),
+		PONumber: i.PONumber, TemplateID: i.TemplateID, Fields: fields,
+		Missing: missing, RuleChecks: checks, Delivery: delivery,
+		IssuedAt: i.IssuedAt, PaidAt: fmtDate(i.PaidAt), Overdue: i.Overdue,
+		Notes: i.Notes, AuditReason: i.AuditReason, ImportJobID: i.ImportJobID,
+		BillingRunID: i.BillingRunID, Total: i.Total.StringFixed(2),
+		CalculatedAt: i.CalculatedAt, Charges: charges,
+		CreatedAt: i.CreatedAt, UpdatedAt: i.UpdatedAt,
+	})
 }
 
 // InvoicePatch is the only editable subset of an invoice. Nil fields are left
@@ -100,48 +206,218 @@ func (p *InvoicePatch) Normalize() {
 
 // InvoiceFilter filters invoice lists.
 type InvoiceFilter struct {
-	ClientID *uuid.UUID
-	Status   string // "" = any
+	ClientID       *uuid.UUID
+	Status         string // "" = any
+	Overdue        *bool
+	HasMissing     *bool
+	DeliveryStatus string
+	Q              string
 }
 
 // ValidInvoiceStatus reports whether s is an invoice_status value.
 func ValidInvoiceStatus(s string) bool {
-	return s == "blocked" || s == "ready_for_review" || s == "issued"
+	return s == "blocked" || s == "ready_for_review" || s == "issued" || s == "paid"
 }
 
-const invoiceWithTotal = `(SELECT i.*, COALESCE((SELECT sum(c.amount) FROM invoice_charges c WHERE c.invoice_id = i.id), 0) AS total
-	FROM invoices i) inv`
+// ValidDeliveryStatus reports whether s is a delivery status value.
+func ValidDeliveryStatus(s string) bool {
+	return s == "not_sent" || s == "queued" || s == "sent" || s == "failed"
+}
+
+const invoiceFrom = ` FROM invoices i JOIN clients cl ON cl.id = i.client_id`
+
+const invoiceSelect = `SELECT i.*, cl.name AS client_name,
+	(i.status = 'issued' AND i.due_date IS NOT NULL AND i.due_date < current_date) AS overdue,
+	COALESCE((SELECT sum(c.amount) FROM invoice_charges c WHERE c.invoice_id = i.id), 0) AS total`
 
 // Invoices is the invoices repository.
 type Invoices struct{}
 
-func (Invoices) List(ctx context.Context, b dbx.Builder, f InvoiceFilter, p Page) (List[Invoice], error) {
-	var st any
-	if f.Status != "" {
-		st = f.Status
+func (r Invoices) List(ctx context.Context, b dbx.Builder, f InvoiceFilter, p Page) (List[Invoice], error) {
+	p = p.Normalize()
+	out := List[Invoice]{Items: []Invoice{}}
+	conds := []string{"true"}
+	params := dbx.Params{"client": optUUID(f.ClientID)}
+	if f.ClientID != nil {
+		conds = append(conds, "i.client_id = {:client}::uuid")
 	}
-	return list[Invoice](ctx, b, invoiceWithTotal,
-		"({:client}::uuid IS NULL OR client_id = {:client}::uuid) AND ({:st}::text IS NULL OR status::text = {:st}::text)",
-		"created_at DESC, id", dbx.Params{"client": optUUID(f.ClientID), "st": st}, p)
+	if f.Status != "" {
+		conds = append(conds, "i.status::text = {:st}::text")
+		params["st"] = f.Status
+	}
+	if f.Overdue != nil {
+		if *f.Overdue {
+			conds = append(conds, "i.status = 'issued' AND i.due_date IS NOT NULL AND i.due_date < current_date")
+		} else {
+			conds = append(conds, "NOT (i.status = 'issued' AND i.due_date IS NOT NULL AND i.due_date < current_date)")
+		}
+	}
+	if f.HasMissing != nil {
+		if *f.HasMissing {
+			conds = append(conds, "jsonb_array_length(i.missing) > 0")
+		} else {
+			conds = append(conds, "jsonb_array_length(i.missing) = 0")
+		}
+	}
+	if f.DeliveryStatus != "" {
+		conds = append(conds, "i.delivery_status = {:ds}::text")
+		params["ds"] = f.DeliveryStatus
+	}
+	if f.Q != "" {
+		conds = append(conds, "(cl.name ILIKE {:q} OR COALESCE(i.number, '') ILIKE {:q})")
+		params["q"] = likePattern(f.Q)
+	}
+	where := strings.Join(conds, " AND ")
+	if err := b.NewQuery("SELECT count(*)" + invoiceFrom + " WHERE " + where).
+		WithContext(ctx).Bind(params).Row(&out.Total); err != nil {
+		return out, err
+	}
+	bound := dbx.Params{"limit": p.Limit, "offset": p.Offset}
+	for k, v := range params {
+		bound[k] = v
+	}
+	order := `ORDER BY (i.status IN ('blocked', 'ready_for_review')) DESC,
+		CASE WHEN i.status IN ('blocked', 'ready_for_review') THEN i.billing_date END ASC NULLS LAST,
+		CASE WHEN i.status NOT IN ('blocked', 'ready_for_review') THEN i.created_at END DESC NULLS LAST,
+		i.id`
+	err := b.NewQuery(invoiceSelect + invoiceFrom + " WHERE " + where + " " + order +
+		" LIMIT {:limit} OFFSET {:offset}").
+		WithContext(ctx).Bind(bound).All(&out.Items)
+	if out.Items == nil {
+		out.Items = []Invoice{}
+	}
+	if err != nil {
+		return out, err
+	}
+	for idx := range out.Items {
+		charges, err := loadCharges(ctx, b, out.Items[idx].ID)
+		if err != nil {
+			return out, err
+		}
+		ev, _, err := r.evalWithPlacements(ctx, b, &out.Items[idx], charges)
+		if err != nil {
+			return out, err
+		}
+		out.Items[idx].Missing = db.JSONB[[]MissingItem]{V: ev.Missing}
+		out.Items[idx].RuleChecks = ev.RuleChecks
+	}
+	return out, nil
 }
 
-// Get returns the invoice with its charges and their SUM as Total.
-func (Invoices) Get(ctx context.Context, b dbx.Builder, id uuid.UUID) (*Invoice, error) {
-	inv, err := one[Invoice](ctx, b, "SELECT * FROM "+invoiceWithTotal+" WHERE id = {:id}", dbx.Params{"id": id})
+func (r Invoices) getRaw(ctx context.Context, b dbx.Builder, id uuid.UUID) (*Invoice, error) {
+	return one[Invoice](ctx, b, invoiceSelect+invoiceFrom+" WHERE i.id = {:id}", dbx.Params{"id": id})
+}
+
+func loadCharges(ctx context.Context, b dbx.Builder, invoiceID uuid.UUID) ([]InvoiceCharge, error) {
+	charges := []InvoiceCharge{}
+	err := b.NewQuery("SELECT * FROM invoice_charges WHERE invoice_id = {:id} ORDER BY created_at, id").
+		WithContext(ctx).Bind(dbx.Params{"id": invoiceID}).All(&charges)
 	if err != nil {
 		return nil, err
 	}
-	inv.Charges = []InvoiceCharge{}
-	err = b.NewQuery("SELECT * FROM invoice_charges WHERE invoice_id = {:id} ORDER BY created_at, id").
-		WithContext(ctx).Bind(dbx.Params{"id": id}).All(&inv.Charges)
+	return charges, nil
+}
+
+type evalPlacementRow struct {
+	ID            uuid.UUID        `db:"id"`
+	RAL           *decimal.Decimal `db:"ral"`
+	FeePercentage decimal.Decimal  `db:"fee_percentage"`
+	StartDate     *time.Time       `db:"start_date"`
+	SignedAt      time.Time        `db:"signed_at"`
+	CandidateName string           `db:"candidate_name"`
+}
+
+func (r Invoices) resolveTemplate(ctx context.Context, b dbx.Builder, explicit, ruleTemplate *uuid.UUID) (*InvoiceTemplate, error) {
+	id := explicit
+	if id == nil {
+		id = ruleTemplate
+	}
+	if id != nil {
+		t, err := (Templates{}).Get(ctx, b, *id)
+		if errors.Is(err, ErrNotFound) {
+			return nil, nil
+		}
+		return t, err
+	}
+	t, err := one[InvoiceTemplate](ctx, b,
+		"SELECT "+templateColumns+templateFrom+" WHERE t.is_default", dbx.Params{})
+	if errors.Is(err, ErrNotFound) {
+		return nil, nil
+	}
+	return t, err
+}
+
+func (r Invoices) evalWithPlacements(ctx context.Context, b dbx.Builder, inv *Invoice, charges []InvoiceCharge) (EvalOutput, map[uuid.UUID]*EvalPlacement, error) {
+	ruleSet, err := (RuleSets{}).Get(ctx, b, inv.ClientID)
+	if err != nil {
+		return EvalOutput{}, nil, err
+	}
+	tmpl, err := r.resolveTemplate(ctx, b, inv.TemplateID, ruleSet.TemplateID)
+	if err != nil {
+		return EvalOutput{}, nil, err
+	}
+	evalCharges := make([]EvalCharge, 0, len(charges))
+	placements := map[uuid.UUID]*EvalPlacement{}
+	for _, ch := range charges {
+		ec := EvalCharge{Source: ch.Source}
+		if ch.Source == "placement" && ch.PlacementID != nil {
+			if p, ok := placements[*ch.PlacementID]; ok {
+				ec.Placement = p
+			} else {
+				row, err := one[evalPlacementRow](ctx, b, `SELECT p.id, p.ral, p.fee_percentage, p.start_date, p.signed_at,
+					ca.first_name || ' ' || ca.last_name AS candidate_name
+					FROM placements p JOIN candidates ca ON ca.id = p.candidate_id WHERE p.id = {:id}`,
+					dbx.Params{"id": *ch.PlacementID})
+				if errors.Is(err, ErrNotFound) {
+					// Defensive: a dangling placement cannot be evaluated.
+					row = nil
+				} else if err != nil {
+					return EvalOutput{}, nil, err
+				}
+				if row != nil {
+					p := &EvalPlacement{
+						ID: row.ID, RAL: row.RAL, FeePercentage: row.FeePercentage,
+						StartDate: row.StartDate, SignedAt: row.SignedAt,
+						CandidateName: row.CandidateName,
+					}
+					placements[row.ID] = p
+					ec.Placement = p
+				}
+			}
+		}
+		evalCharges = append(evalCharges, ec)
+	}
+	out := Evaluate(EvalInput{
+		InvoiceID: inv.ID, ClientID: inv.ClientID, Status: inv.Status,
+		PONumber: inv.PONumber, Fields: inv.Fields.V,
+		BillingDate: inv.BillingDate, PeriodStart: inv.PeriodStart,
+		IssuedAt: inv.IssuedAt, RuleSet: ruleSet, Template: tmpl,
+		Charges: evalCharges, Today: time.Now().UTC(),
+	})
+	return out, placements, nil
+}
+
+// Get returns the invoice with its charges, total and read-time rule checks.
+func (r Invoices) Get(ctx context.Context, b dbx.Builder, id uuid.UUID) (*Invoice, error) {
+	inv, err := r.getRaw(ctx, b, id)
 	if err != nil {
 		return nil, err
 	}
+	inv.Charges, err = loadCharges(ctx, b, id)
+	if err != nil {
+		return nil, err
+	}
+	ev, _, err := r.evalWithPlacements(ctx, b, inv, inv.Charges)
+	if err != nil {
+		return nil, err
+	}
+	inv.Missing = db.JSONB[[]MissingItem]{V: ev.Missing}
+	inv.RuleChecks = ev.RuleChecks
 	return inv, nil
 }
 
-// Patch updates notes/po_number and records the audit reason, returning the
-// fresh invoice. Run it in a transaction so the read-back is consistent.
+// Patch updates notes/po_number and records the audit reason. Changing
+// po_number re-evaluates the invoice; the fresh invoice is returned.
 func (r Invoices) Patch(ctx context.Context, b dbx.Builder, id uuid.UUID, in InvoicePatch) (*Invoice, error) {
 	var notes, po any
 	if in.Notes != nil {
@@ -161,6 +437,182 @@ func (r Invoices) Patch(ctx context.Context, b dbx.Builder, id uuid.UUID, in Inv
 	}
 	if n, err := res.RowsAffected(); err == nil && n == 0 {
 		return nil, ErrNotFound
+	}
+	if in.PONumber != nil {
+		if err := r.Recalculate(ctx, b, id); err != nil {
+			return nil, err
+		}
+	}
+	return r.Get(ctx, b, id)
+}
+
+// Delete removes an open invoice (blocked or ready_for_review); its charges
+// cascade. Issued/paid invoices return ErrWrongState.
+func (r Invoices) Delete(ctx context.Context, b dbx.Builder, id uuid.UUID) error {
+	res, err := b.NewQuery(`DELETE FROM invoices
+		WHERE id = {:id} AND status IN ('blocked', 'ready_for_review')`).
+		WithContext(ctx).Bind(dbx.Params{"id": id}).Execute()
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err == nil && n > 0 {
+		return nil
+	}
+	var status string
+	err = b.NewQuery("SELECT status::text FROM invoices WHERE id = {:id}").
+		WithContext(ctx).Bind(dbx.Params{"id": id}).Row(&status)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	return ErrWrongState
+}
+
+// Recalculate reloads the invoice, its charges/placements/rules/template,
+// recomputes placement amounts, missing items, status, billing/due dates and
+// persists them. fill, patch and (later) the billing run call it.
+func (r Invoices) Recalculate(ctx context.Context, b dbx.Builder, id uuid.UUID) error {
+	inv, err := r.getRaw(ctx, b, id)
+	if err != nil {
+		return err
+	}
+	charges, err := loadCharges(ctx, b, id)
+	if err != nil {
+		return err
+	}
+	ev, placements, err := r.evalWithPlacements(ctx, b, inv, charges)
+	if err != nil {
+		return err
+	}
+	for _, ch := range charges {
+		if ch.Source != "placement" || ch.PlacementID == nil || ch.Overridden {
+			continue
+		}
+		p := placements[*ch.PlacementID]
+		if p == nil {
+			continue
+		}
+		amount, calc := FeeAmount(p.RAL, p.FeePercentage)
+		var amountArg any
+		if amount != nil {
+			amountArg = *amount
+		}
+		var calcArg any
+		if calc != nil {
+			calcArg = *calc
+		}
+		if _, err := b.NewQuery(`UPDATE invoice_charges
+			SET amount = {:amount}, calculation = {:calc}, updated_at = now()
+			WHERE id = {:id}`).
+			WithContext(ctx).Bind(dbx.Params{"id": ch.ID, "amount": amountArg, "calc": calcArg}).
+			Execute(); err != nil {
+			return err
+		}
+	}
+	missing := ev.Missing
+	if missing == nil {
+		missing = []MissingItem{}
+	}
+	var billing, due any
+	if ev.BillingDate != nil {
+		billing = *ev.BillingDate
+	}
+	if ev.DueDate != nil {
+		due = *ev.DueDate
+	}
+	if _, err := b.NewQuery(`UPDATE invoices SET
+		missing = {:missing}, status = {:status}::invoice_status,
+		billing_date = {:billing}, due_date = {:due}, calculated_at = {:now}, updated_at = now()
+		WHERE id = {:id}`).
+		WithContext(ctx).Bind(dbx.Params{
+		"id": id, "missing": db.JSONB[[]MissingItem]{V: missing},
+		"status": ev.Status, "billing": billing, "due": due, "now": time.Now().UTC(),
+	}).Execute(); err != nil {
+		return err
+	}
+	return nil
+}
+
+// Fill applies fill values in the current transaction and recalculates the
+// invoice.
+func (r Invoices) Fill(ctx context.Context, b dbx.Builder, id uuid.UUID, values []FillValue) (*Invoice, error) {
+	inv, err := r.Get(ctx, b, id)
+	if err != nil {
+		return nil, err
+	}
+	if inv.Status != "blocked" && inv.Status != "ready_for_review" {
+		return nil, ErrWrongState
+	}
+	ev, _, err := r.evalWithPlacements(ctx, b, inv, inv.Charges)
+	if err != nil {
+		return nil, err
+	}
+	byKey := make(map[string]MissingItem, len(ev.Missing))
+	for _, m := range ev.Missing {
+		byKey[m.Key] = m
+	}
+	fields := map[string]string{}
+	for k, v := range inv.Fields.V {
+		fields[k] = v
+	}
+	fieldsChanged := false
+	for _, v := range values {
+		item, ok := byKey[v.Key]
+		if !ok {
+			return nil, &FillError{Field: v.Key, Rule: "unknown", Message: "Not a missing item of this invoice"}
+		}
+		if item.Kind == "client_setup" || item.Input == nil {
+			return nil, &FillError{Field: v.Key, Rule: "not_fillable", Message: "This item is fixed on the client, not on the invoice"}
+		}
+		switch {
+		case item.Kind == "owned_field":
+			if item.Source == nil || item.Source.Entity != "placement" || item.Source.Field != "ral" {
+				return nil, &FillError{Field: v.Key, Rule: "not_fillable", Message: "This item cannot be filled here"}
+			}
+			ral, err := ParseRAL(v.Value)
+			if err != nil {
+				return nil, &FillError{Field: v.Key, Rule: "money_pos", Message: err.Error()}
+			}
+			if _, err := b.NewQuery(`UPDATE placements SET ral = {:ral}, updated_at = now() WHERE id = {:id}`).
+				WithContext(ctx).Bind(dbx.Params{"id": item.Source.ID, "ral": ral}).Execute(); err != nil {
+				return nil, err
+			}
+		case strings.HasPrefix(v.Key, "fields."):
+			fieldKey := strings.TrimPrefix(v.Key, "fields.")
+			val, err := ValidateFillValue(*item.Input, v.Value)
+			if err != nil {
+				return nil, &FillError{Field: v.Key, Rule: *item.Input, Message: err.Error()}
+			}
+			fields[fieldKey] = val
+			fieldsChanged = true
+		case v.Key == "invoice:po_number":
+			val, err := ValidateFillValue(*item.Input, v.Value)
+			if err != nil {
+				return nil, &FillError{Field: v.Key, Rule: *item.Input, Message: err.Error()}
+			}
+			if len([]rune(val)) > 200 {
+				return nil, &FillError{Field: v.Key, Rule: "max", Message: "is too long"}
+			}
+			if _, err := b.NewQuery(`UPDATE invoices SET po_number = {:po}, updated_at = now() WHERE id = {:id}`).
+				WithContext(ctx).Bind(dbx.Params{"id": id, "po": val}).Execute(); err != nil {
+				return nil, err
+			}
+		default:
+			return nil, &FillError{Field: v.Key, Rule: "not_fillable", Message: "This item cannot be filled here"}
+		}
+	}
+	if fieldsChanged {
+		if _, err := b.NewQuery(`UPDATE invoices SET fields = {:fields}, updated_at = now() WHERE id = {:id}`).
+			WithContext(ctx).Bind(dbx.Params{
+			"id": id, "fields": db.JSONB[map[string]string]{V: fields},
+		}).Execute(); err != nil {
+			return nil, err
+		}
+	}
+	if err := r.Recalculate(ctx, b, id); err != nil {
+		return nil, err
 	}
 	return r.Get(ctx, b, id)
 }
